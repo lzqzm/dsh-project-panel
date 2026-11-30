@@ -54,7 +54,9 @@ async function login() {
             const response = await axios.post(cfg.url, cfg.body, {
                 headers: {
                     'Content-Type': 'application/json'
-                }
+                },
+                /* 30 秒内一个字节都没回来就当失败，别让脚本无限挂着。 */
+                timeout: 30000
             });
 
             // 从响应头中提取 cookie
@@ -97,7 +99,9 @@ async function downloadProject() {
             headers: {
                 'Cookie': cookieString
             },
-            responseType: 'arraybuffer'
+            responseType: 'arraybuffer',
+            /* 同 page-pull：连续 120 秒没有数据才失败，持续传输的大包不受影响。 */
+            timeout: 120000
         });
 
         if (!response.data || response.data.length === 0) {

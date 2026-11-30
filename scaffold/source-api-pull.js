@@ -102,7 +102,9 @@ async function login() {
             const response = await axios.post(cfg.url, cfg.body, {
                 headers: {
                     'Content-Type': 'application/json'
-                }
+                },
+                /* 30 秒内一个字节都没回来就当失败，别让脚本无限挂着。 */
+                timeout: 30000
             });
 
             // 从响应头中提取 cookie
@@ -136,7 +138,8 @@ async function fetchDirectoryList() {
         const response = await axios.get(url, {
             headers: {
                 'Cookie': cookieString
-            }
+            },
+            timeout: 30000
         });
 
         if (response.data && (response.data.code === 0 || response.data.code === 200)) {
@@ -158,7 +161,8 @@ async function fetchApiList() {
         const response = await axios.get(url, {
             headers: {
                 'Cookie': cookieString
-            }
+            },
+            timeout: 30000
         });
 
         if (response.data && (response.data.code === 0 || response.data.code === 200)) {

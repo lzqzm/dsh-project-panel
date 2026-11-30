@@ -252,7 +252,7 @@ async function loginForPagePush() {
     const loginResponse = await axios.post(
         `${SERVER_URL}/youyaboot-admin/magical_lowcode/server/web/login`,
         { userName: USERNAME, password: PASSWORD },
-        { headers: { 'Content-Type': 'application/json' } }
+        { headers: { 'Content-Type': 'application/json' }, timeout: 30000 }
     );
 
     const setCookie = loginResponse.headers['set-cookie'];
@@ -475,7 +475,9 @@ async function main() {
                 headers: {
                     ...formData.getHeaders(),
                     'Cookie': cookieString
-                }
+                },
+                /* 上传大包给 5 分钟：同样是「连续 5 分钟没动静」才失败，传输中不受影响。 */
+                timeout: 300000
             });
             return resp.data;
         };

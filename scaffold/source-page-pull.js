@@ -102,7 +102,9 @@ async function login() {
             const response = await axios.post(cfg.url, cfg.body, {
                 headers: {
                     'Content-Type': 'application/json'
-                }
+                },
+                /* 30 秒内一个字节都没回来就当失败，别让脚本无限挂着。 */
+                timeout: 30000
             });
 
             // 从响应头中提取 cookie
@@ -136,7 +138,8 @@ async function fetchPageTree() {
         const response = await axios.get(url, {
             headers: {
                 'Cookie': cookieString
-            }
+            },
+            timeout: 30000
         });
 
         if (response.data && (response.data.code === 0 || response.data.code === 200)) {
@@ -318,7 +321,12 @@ async function downloadPage(downloadUuid) {
             headers: {
                 'Cookie': cookieString
             },
-            responseType: 'arraybuffer'
+            responseType: 'arraybuffer',
+            /*
+                下载走 120 秒：这是「连续 120 秒没收到任何数据」才失败，不是总时长。
+                axios 在 Node 里用 req.setTimeout（socket 空闲超时），大包只要在传就一直不会触发。
+            */
+            timeout: 120000
         });
 
         // 检查返回的是否是 JSON 错误响应

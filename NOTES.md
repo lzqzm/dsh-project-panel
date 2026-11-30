@@ -3699,3 +3699,27 @@ return 成「未改动」。现在只有字面完全相同才跳过；目标已�
 验证：改动文件全部 `node --check` 通过；`node scripts/build-vendor.mjs` 与
 `npm run build:editor` 重打正常；`utils.classifyApiMeta` 的判型用例 6 项断言全过
 （method API / fullPath API / 目录对象 / 空值 / 空 method / readJsonFile 剥 BOM）。
+
+## 0.1.24：请求不再无限挂住，键盘导航不再扫 DOM
+
+两处都不影响业务逻辑，只解决「卡住」和「卡顿」。
+
+- **拉取/推送脚本的 HTTP 请求加超时**（4 个脚本、10 处调用）：
+  - 登录 / 目录列表 / API 列表 / 页面树：`timeout: 30000`；
+  - 下载页面包、数据库包：`timeout: 120000`；
+  - 页面推送上传：`timeout: 300000`。
+  语义要说清楚：axios 在 Node 下用的是 `req.setTimeout`，即 **socket 空闲超时**，
+  不是「总时长」——只要数据还在流，计时器就一直重置。所以 60MB 的包在 1MB/s 下要下
+  一分多钟也不会被打断；只有「连续 120 秒一个字节都没回来」才判失败。没加 retry：
+  POST 重试有重复提交风险，GET 重试收益也盖不过多一份状态。
+- **文件树键盘导航改读渲染快照**：原来每次按键都 `querySelectorAll("[data-path]")`、
+  逐行 `getAttribute` 拿路径/类型，几千节点的工程连按方向键会掉帧。现在 `renderLevel`
+  递归时顺手把可见行顺序和 `{kind, name}` 记进 `treeRowsRef`，按键 O(1) 查表；滚动只
+  按路径查单个元素（属性选择器带转义）。行为、键位、输入框里不接管，全部不变。
+
+验证：
+- 改动文件 `node --check` 全过（lib/client.js + 4 个 source-*.js）；
+- `.ai-tmp/verify-timeout.mjs` 起本地 HTTP 服务实测 axios 语义：静默连接 1 秒被打断
+  （`ECONNABORTED`，实际 1018ms）；持续 3 秒慢速传输（总时长远超 1 秒 timeout）正常收完
+  15360 字节 —— 证明给下载加 120s 不会误杀大文件。
+
