@@ -86,6 +86,12 @@ try {
 	const distPkg = JSON.parse(readFileSync(distPkgPath, 'utf8'));
 	distPkg.name = NPM_NAME;
 	distPkg.publishConfig = { access: 'public' };
+	/*
+		生命周期脚本不要带进发布包：prepack 刚在仓库里跑过（vendor / editor 都是新的），
+		而 npm publish <目录> 会在解包目录里再触发一次 prepack —— 那里既没有 scripts/
+		也没有 devDependencies，必然报「command failed」（2026-11-30 就是这么翻的）。
+	*/
+	delete distPkg.scripts;
 	writeFileSync(distPkgPath, JSON.stringify(distPkg, null, '\t') + '\n', 'utf8');
 
 	const patchPath = join(dir, 'cordis.patch.yml');
@@ -123,7 +129,11 @@ try {
 	}
 
 	// 6. 发布（账号开了 2FA 时带 --otp <6 位验证码>；用安全密钥则 npm 会打开浏览器）
-	const publishArgs = ['publish', dir, '--registry', REGISTRY, '--access', 'public'];
+	/*
+		--ignore-scripts 是第二道保险：即使将来又往 dist 副本里塞了什么生命周期脚本，
+		发布时也不执行（包里的内容已经构建好了）。
+	*/
+	const publishArgs = ['publish', dir, '--registry', REGISTRY, '--access', 'public', '--ignore-scripts'];
 	if (otp) publishArgs.push('--otp', otp);
 	if (distTag !== '') publishArgs.push('--tag', distTag);
 	const npmEntry = npmCli();
