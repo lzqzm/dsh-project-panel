@@ -302,7 +302,6 @@ async function main() {
         const targetMetaJsonPath = path.join(targetPath, 'meta.json');
         if (fs.existsSync(targetMetaJsonPath)) {
             // targetPath 直接是一个 API 目录
-            console.log(`  调试: targetPath 是 API 目录，直接复制`);
 
             // 复制到 tempApisDir 下的 API 名称子目录
             const apiName = path.basename(targetPath);
@@ -316,25 +315,6 @@ async function main() {
             copyAllApis(targetPath, tempApisDir);
         }
         console.log('✓ API 准备完成');
-
-        // 调试：检查临时目录内容
-        console.log('  调试: 临时目录内容:');
-        function printDir(dir, prefix = '') {
-            if (!fs.existsSync(dir)) return;
-            const items = fs.readdirSync(dir);
-            for (const item of items) {
-                const itemPath = path.join(dir, item);
-                const stat = fs.statSync(itemPath);
-                if (stat.isDirectory()) {
-                    console.log(`  ${prefix}${item}/`);
-                    printDir(itemPath, prefix + '  ');
-                } else {
-                    const size = stat.size;
-                    console.log(`  ${prefix}${item} (${size} bytes)`);
-                }
-            }
-        }
-        printDir(tempApisDir);
 
         // 步骤 4: 生成 api-directory.json
         console.log('');

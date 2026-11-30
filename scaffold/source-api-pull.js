@@ -131,7 +131,6 @@ async function login() {
 // 获取目录列表
 async function fetchDirectoryList() {
     const url = `${SERVER_URL}/youyaboot-admin/api/directory/list?projectId=${PROJECT_UUID}`;
-    console.log(`  调试: 请求 directory/list 接口: ${url}`);
 
     try {
         const response = await axios.get(url, {
@@ -142,14 +141,11 @@ async function fetchDirectoryList() {
 
         if (response.data && (response.data.code === 0 || response.data.code === 200)) {
             directoryList = response.data.data || [];
-            console.log(`  调试: directory/list 返回 ${directoryList.length} 个目录`);
             return directoryList;
         } else {
-            console.error(`  调试: directory/list 返回错误: ${JSON.stringify(response.data)}`);
             return [];
         }
     } catch (error) {
-        console.error(`  调试: directory/list 请求失败: ${error.message}`);
         return [];
     }
 }
@@ -157,7 +153,6 @@ async function fetchDirectoryList() {
 // 获取 API 列表
 async function fetchApiList() {
     const url = `${SERVER_URL}/youyaboot-admin/api/api-list?isDb=false&projectId=${PROJECT_UUID}`;
-    console.log(`  调试: 请求 api-list 接口: ${url}`);
 
     try {
         const response = await axios.get(url, {
@@ -168,14 +163,11 @@ async function fetchApiList() {
 
         if (response.data && (response.data.code === 0 || response.data.code === 200)) {
             apiList = response.data.data || [];
-            console.log(`  调试: api-list 返回 ${apiList.length} 个 API`);
             return apiList;
         } else {
-            console.error(`  调试: api-list 返回错误: ${JSON.stringify(response.data)}`);
             return [];
         }
     } catch (error) {
-        console.error(`  调试: api-list 请求失败: ${error.message}`);
         return [];
     }
 }
@@ -315,7 +307,6 @@ function writeText(filePath, content) {
 // 拉取目录
 async function pullDirectory(dir, allDirIds) {
     const dirPath = path.join(apisDir, buildDirPath(dir));
-    console.log(`  调试: 拉取目录 ${dir.name}, 路径: ${dirPath}`);
 
     // 创建目录
     if (!fs.existsSync(dirPath)) {
@@ -345,7 +336,6 @@ async function pullDirectory(dir, allDirIds) {
             writeText(path.join(apiPath, 'script.js'), api.script);
         }
 
-        console.log(`  调试:   写入 API ${api.name}`);
 
         // 拉下来的这版就是服务端那版：留同步戳，面板扫描时直接算「已同步」
         utils.appendSyncMark('apis', apiPath);
@@ -406,7 +396,6 @@ async function pullApi(api) {
     // 替换 Windows 不支持的字符
     const safeApiName = api.name.replace(/[<>:"/\\|?*]/g, '_');
     const apiPath = path.join(parentPath, safeApiName);
-    console.log(`  调试: 拉取 API ${api.name}, 路径: ${apiPath}`);
 
     // 确保 API 目录存在
     if (!fs.existsSync(apiPath)) {
@@ -517,7 +506,6 @@ async function main() {
                         // 父目录不存在，需要先拉取父目录
                         const parentDir = findDirectoryById(currentDir.parentId);
                         if (parentDir) {
-                            console.log(`  调试: 父目录 ${parentDir.name} 不存在，需要先拉取`);
                             const parentAllDirIds = [parentDir.id, ...collectDescendantDirIds(parentDir.id)];
                             await pullDirectory(parentDir, parentAllDirIds);
                         }

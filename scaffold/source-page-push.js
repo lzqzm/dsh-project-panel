@@ -326,9 +326,7 @@ async function main() {
         } else {
             // 扫描找到目标页面
             const existingPages = utils.scanPageFiles(pagesDir);
-            console.log(`  调试: 扫描到 ${existingPages.length} 个页面/目录`);
             for (const p of existingPages) {
-                console.log(`  调试:   - uuid=${p.uuid}, name=${p.name}, dir=${p.isDir}`);
             }
 
             const targetPage = existingPages.find(p => p.uuid === pageUuid || (p.pageData && p.pageData.uuid === pageUuid));
@@ -415,7 +413,6 @@ async function main() {
         const targetPageJsonPath = path.join(targetPath, 'page.json');
         if (fs.existsSync(targetPageJsonPath)) {
             // targetPath 直接是一个页面目录
-            console.log(`  调试: targetPath 是页面目录，直接复制`);
 
             // 复制到 tempPagesDir 下的页面名称子目录
             const pageName = path.basename(targetPath);
@@ -425,7 +422,6 @@ async function main() {
             // 如果是目录（dir: true），递归复制所有子页面
             const targetPageData = JSON.parse(fs.readFileSync(targetPageJsonPath, 'utf-8'));
             if (targetPageData.dir === true) {
-                console.log(`  调试: 目标是一个目录，递归复制子页面`);
                 copyAllPages(targetPath, destPageDir, pageName);
             }
         } else {
@@ -434,8 +430,6 @@ async function main() {
         }
         console.log('✓ 页面准备完成');
 
-        // 调试：检查临时目录内容
-        console.log('  调试: 临时目录内容:');
         function printDir(dir, prefix = '') {
             if (!fs.existsSync(dir)) return;
             const items = fs.readdirSync(dir);

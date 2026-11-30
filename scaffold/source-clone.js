@@ -26,7 +26,7 @@
  *   node source-clone.js aaaabbbbccccddddeeeeffff00001111
  */
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const path = require('path');
 const utils = require('./utils');
 
@@ -86,13 +86,17 @@ if (process.env.PULL_FILE) {
 
 function runScript(scriptName, args = []) {
     const scriptPath = path.join(__dirname, scriptName);
-    const fullArgs = [scriptPath, ...args];
 
     console.log(`  执行: node ${scriptName} ${args.join(' ')}`);
     console.log('');
 
     try {
-        execSync(`node "${scriptPath}" ${args.join(' ')}`, {
+        /*
+            用 process.execPath 起子进程：PATH 里的 `node` 指向哪个版本不确定（客户机器上
+            可能压根没有 node，桌面端用的是内置的那份）。execFileSync 直接传数组，文件名
+            带空格也不用拼引号。
+        */
+        execFileSync(process.execPath, [scriptPath, ...args], {
             stdio: 'inherit',
             cwd: __dirname
         });
@@ -166,6 +170,8 @@ async function main() {
         console.log('✅ 拉取成功!');
     } else {
         console.log('⚠ 部分拉取失败，请检查上面的错误信息');
+        /* 面板按退出码判成败：只要有一片没拉到，就不能算成功。 */
+        process.exitCode = 1;
     }
     console.log('========================================');
 }

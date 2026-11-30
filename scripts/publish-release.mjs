@@ -43,13 +43,27 @@ console.log("准备发布 " + pkg.name + "@" + version + "（tag " + tag + "）"
 /* 远端必须已经有这个 tag：市场页面和 tarball 都挂 tag，缺了会 404。 */
 const remoteTags = execFileSync("git", ["ls-remote", "--tags", "origin", "refs/tags/" + tag], { cwd: ROOT, encoding: "utf8" });
 if (remoteTags.trim() === "") {
-	fail("远端没有 tag " + tag + "：先在本地 `git tag " + tag + "`，再 `git push origin main --tags`");
+	if (dryRun) console.warn("⚠ 远端没有 tag " + tag + "（--dry-run 继续，只验证打包流程）");
+	else fail("远端没有 tag " + tag + "：先在本地 `git tag " + tag + "`，再 `git push origin main --tags`");
 }
 
-/* 工作区脏不脏只提示：要发的包是 tag 上的代码，不是当前目录的草稿。 */
+/* 打出来的包是**当前工作区**的内容：先确认 HEAD 就是 tag 指的提交，免得把草稿发出去。 */
+const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim();
+const tagSha = execFileSync("git", ["rev-parse", tag + "^{commit}"], { cwd: ROOT, encoding: "utf8" }).trim();
+if (headSha !== tagSha) {
+	const message =
+		"当前 HEAD（" + headSha.slice(0, 7) + "）不是 tag " + tag + "（" + tagSha.slice(0, 7) + "）" +
+		"：先 git checkout 到该 tag 再发，否则发出去的是另一个提交的内容";
+	if (dryRun) console.warn("⚠ " + message + "（--dry-run 继续）");
+	else fail(message);
+}
+
+/* 工作区必须干净：npm pack 打的是磁盘上的文件，未提交的改动会被一起打进发行包。 */
 const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: ROOT, encoding: "utf8" }).trim();
 if (dirty !== "") {
-	console.warn("⚠ 工作区有未提交改动，打出来的包会包含它们：\n" + dirty);
+	const message = "工作区有未提交改动，先提交或 stash 再发：\n" + dirty;
+	if (dryRun) console.warn("⚠ " + message + "（--dry-run 继续）");
+	else fail(message);
 }
 
 function githubToken() {
@@ -73,6 +87,16 @@ const headers = {
 	"user-agent": "dsh-project-panel-publish",
 	"x-github-api-version": "2022-11-28"
 };
+
+/** 把没走到「转正」的草稿删掉：不留半成品。删不掉也只是多个草稿，不影响市场。 */
+async function discardDraft(id) {
+	try {
+		const response = await fetch("https://api.github.com/repos/" + REPO + "/releases/" + id, { method: "DELETE", headers });
+		console.error(response.ok ? "（草稿 release 已删除）" : "（草稿 release 删不掉，可在网页手动删）");
+	} catch (error) {
+		console.error("（草稿 release 删不掉，可在网页手动删）");
+	}
+}
 
 /* 重复发布会把已有资产顶掉，先挡住（--dry-run 只打包，不碰 API）。 */
 if (!dryRun) {
@@ -115,11 +139,12 @@ try {
 	const created = await fetch("https://api.github.com/repos/" + REPO + "/releases", {
 		method: "POST",
 		headers: Object.assign({ "content-type": "application/json" }, headers),
-		body: JSON.stringify({ tag_name: tag, name: version, body, draft: false, prerelease: false, target_commitish: "main" })
+		/* 先建草稿：资产传完再转正，中途失败不会留下「市场点得到、下载却 404」的空 release。 */
+		body: JSON.stringify({ tag_name: tag, name: version, body, draft: true, prerelease: false, target_commitish: "main" })
 	});
 	const release = await created.json();
 	if (!created.ok) fail("建 release 失败 " + created.status + "：" + JSON.stringify(release).slice(0, 300));
-	console.log("release 已建：" + release.html_url);
+	console.log("草稿 release 已建：id " + release.id);
 
 	const uploaded = await fetch(
 		"https://uploads.github.com/repos/" + REPO + "/releases/" + release.id + "/assets?name=" + encodeURIComponent(ASSET_NAME),
@@ -130,8 +155,23 @@ try {
 		}
 	);
 	const asset = await uploaded.json();
-	if (!uploaded.ok) fail("上传资产失败 " + uploaded.status + "：" + JSON.stringify(asset).slice(0, 300));
+	if (!uploaded.ok) {
+		await discardDraft(release.id);
+		fail("上传资产失败 " + uploaded.status + "：" + JSON.stringify(asset).slice(0, 300));
+	}
 	console.log("资产已上传：" + asset.name + " " + asset.size + " bytes");
+
+	const published = await fetch("https://api.github.com/repos/" + REPO + "/releases/" + release.id, {
+		method: "PATCH",
+		headers: Object.assign({ "content-type": "application/json" }, headers),
+		body: JSON.stringify({ draft: false })
+	});
+	if (!published.ok) {
+		const info = await published.json();
+		await discardDraft(release.id);
+		fail("release 转正失败 " + published.status + "：" + JSON.stringify(info).slice(0, 300));
+	}
+	console.log("release 已发布：" + release.html_url);
 	console.log("市场安装地址（现在就指向新版）：");
 	console.log("  dsh plugin --profile web add -w \"https://github.com/" + REPO + "/releases/latest/download/" + ASSET_NAME + "\"");
 	console.log("市场卡片文案由 awesome-dsh-plugin.com 定时抓取，通常一天内刷新。");

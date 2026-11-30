@@ -88,6 +88,9 @@ let cookieString = '';
 // 缓存页面树
 let pageTree = [];
 
+// 本轮失败计数：有失败就不写「整片已同步」的戳，也不以 0 退出（面板按退出码判成败）
+let pullFailures = 0;
+
 async function login() {
     console.log('[1/5] 登录...');
     // 后台管理登录优先（多数业务接口认它的会话），那对凭据不对时接着试业务账号登录。
@@ -125,10 +128,9 @@ async function login() {
     return false;
 }
 
-// 获取页面树
+// 获取页面树；失败返回 null（和「真的没有页面」的空数组区分开）
 async function fetchPageTree() {
     const url = `${SERVER_URL}/youyaboot-admin/magicalcoder/user/project/page-tree?projectUuid=${PROJECT_UUID}`;
-    console.log(`  调试: 请求 page-tree 接口: ${url}`);
 
     try {
         const response = await axios.get(url, {
@@ -139,16 +141,15 @@ async function fetchPageTree() {
 
         if (response.data && (response.data.code === 0 || response.data.code === 200)) {
             pageTree = response.data.data || [];
-            console.log(`  调试: page-tree 返回 ${pageTree.length} 个节点`);
-            console.log(`  调试: page-tree 完整数据: ${JSON.stringify(pageTree, null, 2)}`);
+            console.log(`✓ 页面树: ${pageTree.length} 个根节点`);
             return pageTree;
         } else {
-            console.error(`  调试: page-tree 返回错误: ${JSON.stringify(response.data)}`);
-            return [];
+            console.error(`✗ 获取页面树失败: ${JSON.stringify(response.data)}`);
+            return null;
         }
     } catch (error) {
-        console.error(`  调试: page-tree 请求失败: ${error.message}`);
-        return [];
+        console.error(`✗ 获取页面树失败: ${error.message}`);
+        return null;
     }
 }
 
@@ -233,59 +234,74 @@ async function pullNode(node) {
                 await pullNode(child);
             }
         }
-    } else {
-        // 是页面，下载并处理
-        const zipPath = await downloadPage(node.uuid);
-        if (zipPath) {
-            const tempExtractDir = await extractZip(zipPath, node.uuid);
-            if (tempExtractDir) {
-                // 构建祖先目录
-                const ancestorPath = findAncestorPath(node.uuid);
-                if (ancestorPath.length > 0) {
-                    await buildAncestorDirs(ancestorPath);
+        return;
+    }
+
+    // 是页面，下载并处理
+    const zipPath = await downloadPage(node.uuid);
+    if (!zipPath) {
+        pullFailures += 1;
+        return;
+    }
+    const tempExtractDir = await extractZip(zipPath, node.uuid);
+    if (!tempExtractDir) {
+        pullFailures += 1;
+        if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+        return;
+    }
+
+    try {
+        // 构建祖先目录
+        const ancestorPath = findAncestorPath(node.uuid);
+        if (ancestorPath.length > 0) {
+            await buildAncestorDirs(ancestorPath);
+        }
+
+        // 找到解压后的页面目录
+        const extractedItems = fs.readdirSync(tempExtractDir);
+        let sourceDir = tempExtractDir;
+
+        for (const item of extractedItems) {
+            const itemPath = path.join(tempExtractDir, item);
+            const stat = fs.statSync(itemPath);
+
+            if (stat.isDirectory()) {
+                const pageJsonPath = path.join(itemPath, 'page.json');
+                if (fs.existsSync(pageJsonPath)) {
+                    sourceDir = itemPath;
+                    break;
                 }
-
-                // 找到解压后的页面目录
-                const extractedItems = fs.readdirSync(tempExtractDir);
-                let sourceDir = tempExtractDir;
-
-                for (const item of extractedItems) {
-                    const itemPath = path.join(tempExtractDir, item);
-                    const stat = fs.statSync(itemPath);
-
-                    if (stat.isDirectory()) {
-                        const pageJsonPath = path.join(itemPath, 'page.json');
-                        if (fs.existsSync(pageJsonPath)) {
-                            sourceDir = itemPath;
-                            break;
-                        }
-                    }
-                }
-
-                // 复制页面内容
-                const pageDestPath = path.join(pagesDir, ...ancestorPath.map(n => n.name), node.name);
-                if (fs.existsSync(pageDestPath)) {
-                    await deleteDirectoryRecursive(pageDestPath);
-                }
-                fs.mkdirSync(pageDestPath, { recursive: true });
-
-                copyDir(sourceDir, pageDestPath, (json) => {
-                    return {
-                        uuid: json.uuid,
-                        name: json.name
-                    };
-                });
-
-                console.log(`✓ 已拉取页面: ${ancestorPath.length > 0 ? ancestorPath.map(n => n.name).join('/') + '/' : ''}${node.name}`);
-
-                // 拉下来的这版就是服务端那版：留一条同步戳，面板扫描时直接算「已同步」
-                utils.appendSyncMark('pages', pageDestPath);
-
-                // 清理临时目录
-                await deleteDirectoryRecursive(tempExtractDir);
-                fs.unlinkSync(zipPath);
             }
         }
+
+        // 复制页面内容（路径必须落在 pages/ 里，服务端节点名带斜杠也不会跑出去）
+        const pageDestPath = utils.safeJoin(pagesDir, path.join(...ancestorPath.map(n => n.name), node.name));
+        if (pageDestPath === null) {
+            throw new Error(`页面路径越界: ${node.name}`);
+        }
+        if (fs.existsSync(pageDestPath)) {
+            await deleteDirectoryRecursive(pageDestPath);
+        }
+        fs.mkdirSync(pageDestPath, { recursive: true });
+
+        copyDir(sourceDir, pageDestPath, (json) => {
+            return {
+                uuid: json.uuid,
+                name: json.name
+            };
+        });
+
+        console.log(`✓ 已拉取页面: ${ancestorPath.length > 0 ? ancestorPath.map(n => n.name).join('/') + '/' : ''}${node.name}`);
+
+        // 拉下来的这版就是服务端那版：留一条同步戳，面板扫描时直接算「已同步」
+        utils.appendSyncMark('pages', pageDestPath);
+    } catch (error) {
+        pullFailures += 1;
+        console.error(`✗ 页面 ${node.name} 处理失败: ${error.message}`);
+    } finally {
+        // 清理临时目录
+        await deleteDirectoryRecursive(tempExtractDir);
+        if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
     }
 }
 
@@ -359,12 +375,19 @@ async function extractZip(zipPath, extractUuid) {
 
         // 使用 unzipper 解压 - 需要等待所有文件写入完成
         const pendingEntries = [];
+        let skippedEntries = 0;
 
         await new Promise((resolve, reject) => {
             fs.createReadStream(zipPath)
                 .pipe(unzipper.Parse())
                 .on('entry', (entry) => {
-                    const filePath = path.join(tempExtractDir, entry.path);
+                    /* 压缩包条目可能是 `../x` 或绝对路径：拼进去就写到解压目录外了。 */
+                    const filePath = utils.safeJoin(tempExtractDir, entry.path);
+                    if (filePath === null) {
+                        skippedEntries += 1;
+                        entry.autodrain();
+                        return;
+                    }
                     const directory = path.dirname(filePath);
 
                     if (!fs.existsSync(directory)) {
@@ -388,6 +411,9 @@ async function extractZip(zipPath, extractUuid) {
                 .on('close', async () => {
                     // 等待所有文件写入完成
                     await Promise.all(pendingEntries);
+                    if (skippedEntries > 0) {
+                        console.warn(`⚠ 跳过了 ${skippedEntries} 个越界的压缩包条目`);
+                    }
                     resolve();
                 })
                 .on('error', reject);
@@ -521,7 +547,11 @@ async function main() {
         // 步骤 2: 获取页面树
         console.log('');
         console.log('[2/5] 获取页面信息...');
-        await fetchPageTree();
+        const tree = await fetchPageTree();
+        if (tree === null) {
+            console.error('✗ 获取页面信息失败，本地页面未做任何改动');
+            process.exit(1);
+        }
 
         if (pullAll) {
             // 拉取所有页面
@@ -533,13 +563,19 @@ async function main() {
                 await pullNode(rootNode);
             }
 
-            /*
-                整片覆盖戳：这一遍把所有页面/目录都换成了线上版本。面板见到它就
-                把 pages 这一片整片重记成已推送 —— 不再按文件区分「新增 / 改过」
-                （克隆以云端为主，本地那点改动已经被覆盖掉了）。之后真改过的文件
-                mtime 晚于这条戳，照旧变回待推送。
-            */
-            utils.appendSyncScope('pages', pagesDir);
+            if (pullFailures > 0) {
+                /* 有页面没拉到：本地 pages 是「新旧混合」，不能整片记成已同步。 */
+                console.error(`✗ ${pullFailures} 个页面拉取失败，未写入 pages 整片同步戳`);
+                process.exitCode = 1;
+            } else {
+                /*
+                    整片覆盖戳：这一遍把所有页面/目录都换成了线上版本。面板见到它就
+                    把 pages 这一片整片重记成已推送 —— 不再按文件区分「新增 / 改过」
+                    （克隆以云端为主，本地那点改动已经被覆盖掉了）。之后真改过的文件
+                    mtime 晚于这条戳，照旧变回待推送。
+                */
+                utils.appendSyncScope('pages', pagesDir);
+            }
 
         } else {
             // 步骤 3: 确定目标
@@ -587,9 +623,16 @@ async function main() {
                 sourceDir = tempExtractDir;
             }
 
+            // 目标在树里的位置（目录和页面都要用：少算一层就会拍平到 pages 根上）
+            const ancestorPath = findAncestorPath(pageUuid);
+
             if (isDirectory) {
                 // 拉取目录：完全覆盖，过滤 page.json 只保留 uuid, name, dir
-                const localDir = path.join(pagesDir, targetNode.name);
+                const localDir = utils.safeJoin(pagesDir, path.join(...ancestorPath.map(n => n.name), targetNode.name));
+                if (localDir === null) {
+                    console.error(`✗ 目录路径越界: ${targetNode.name}`);
+                    process.exit(1);
+                }
 
                 if (fs.existsSync(localDir)) {
                     await deleteDirectoryRecursive(localDir);
@@ -608,21 +651,23 @@ async function main() {
                         name: json.name
                     };
                 });
-                console.log(`✓ 已覆盖目录: ${targetNode.name}`);
+                console.log(`✓ 已覆盖目录: ${ancestorPath.length > 0 ? ancestorPath.map(n => n.name).join('/') + '/' : ''}${targetNode.name}`);
 
             } else {
                 // 拉取单个页面
 
                 // 1. 构建祖先目录
-                const ancestorPath = findAncestorPath(pageUuid);
                 if (ancestorPath.length > 0) {
-                    console.log(`  调试: 构建 ${ancestorPath.length} 个祖先目录`);
                     await buildAncestorDirs(ancestorPath);
                 }
 
                 // 2. 找到解压后的页面目录并覆盖
                 const pageName = targetNode.name;
-                const pageDestPath = path.join(pagesDir, ...ancestorPath.map(n => n.name), pageName);
+                const pageDestPath = utils.safeJoin(pagesDir, path.join(...ancestorPath.map(n => n.name), pageName));
+                if (pageDestPath === null) {
+                    console.error(`✗ 页面路径越界: ${pageName}`);
+                    process.exit(1);
+                }
 
                 if (fs.existsSync(pageDestPath)) {
                     await deleteDirectoryRecursive(pageDestPath);

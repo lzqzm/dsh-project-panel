@@ -14,13 +14,15 @@
  * 用法：node scripts/build-vendor.mjs
  * 改完 devDependencies 里这四个包的版本后重跑一次，把 scaffold/vendor 一起提交。
  */
-import { mkdir, rm, writeFile, stat } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 
 const PANEL_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const VENDOR_DIR = join(PANEL_ROOT, "scaffold", "vendor");
+/* 先在同一目录里搭好，全部成功再整个换上去 —— 中途失败不至于把现有 vendor 删空。 */
+const STAGE_DIR = join(PANEL_ROOT, "scaffold", ".vendor-build");
 
 /** 包名 → bundle 里对应的导出键 */
 const SHIMS = {
@@ -41,8 +43,8 @@ const ENTRY = [
 	`};`,
 ].join("\n");
 
-await rm(VENDOR_DIR, { recursive: true, force: true });
-await mkdir(VENDOR_DIR, { recursive: true });
+await rm(STAGE_DIR, { recursive: true, force: true });
+await mkdir(STAGE_DIR, { recursive: true });
 
 await esbuild.build({
 	stdin: {
@@ -57,12 +59,12 @@ await esbuild.build({
 	target: "node22",
 	minify: true,
 	legalComments: "eof",
-	outfile: join(VENDOR_DIR, "deps.cjs"),
+	outfile: join(STAGE_DIR, "deps.cjs"),
 	logLevel: "warning",
 });
 
 await writeFile(
-	join(VENDOR_DIR, "README.md"),
+	join(STAGE_DIR, "README.md"),
 	[
 		"# scaffold/vendor —— 脚手架依赖兜底包",
 		"",
@@ -78,7 +80,7 @@ await writeFile(
 );
 
 for (const [pkg, key] of Object.entries(SHIMS)) {
-	const dir = join(VENDOR_DIR, pkg);
+	const dir = join(STAGE_DIR, pkg);
 	await mkdir(dir, { recursive: true });
 	await writeFile(
 		join(dir, "package.json"),
@@ -91,6 +93,10 @@ for (const [pkg, key] of Object.entries(SHIMS)) {
 		"utf8",
 	);
 }
+
+/* 全部产物都齐了才替换：构建到一半失败时，现有的 scaffold/vendor 原样保留。 */
+await rm(VENDOR_DIR, { recursive: true, force: true });
+await rename(STAGE_DIR, VENDOR_DIR);
 
 const { size } = await stat(join(VENDOR_DIR, "deps.cjs"));
 console.log(`scaffold/vendor/deps.cjs  ${(size / 1024 / 1024).toFixed(2)} MB`);

@@ -53,6 +53,17 @@ const archiver = loadDep('archiver');
 const unzipper = loadDep('unzipper');
 
 /**
+ * 面板写 .env 时会给「带首尾空格 / # / 引号」的值加双引号（见 host 的 envWrite），
+ * 这里还原：只有被双引号整段包住的才去引号 + 反转义。
+ */
+function unwrapEnvValue(text) {
+    if (text.length >= 2 && text.charAt(0) === '"' && text.charAt(text.length - 1) === '"') {
+        return text.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    }
+    return text;
+}
+
+/**
  * 加载 .env 文件（强制覆盖系统环境变量）
  */
 function loadEnv() {
@@ -67,7 +78,7 @@ function loadEnv() {
             const match = line.trim().match(/^([^=]+)=(.*)$/);
             if (match) {
                 const key = match[1].trim();
-                const value = match[2].trim();
+                const value = unwrapEnvValue(match[2].trim());
                 // 强制覆盖环境变量
                 process.env[key] = value;
             }
@@ -97,7 +108,10 @@ function serverKey(serverUrl) {
     if (raw === '') return '';
     const hostPort = raw.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').split('/')[0];
     const dotted = hostPort.replace(/:(\d+)$/, '-$1');
-    return dotted.replace(/[^A-Za-z0-9._-]/g, '_');
+    const cleaned = dotted.replace(/[^A-Za-z0-9._-]/g, '_');
+    /* 和 host 侧 serverDirKeyOf 对齐：`.` / `..` 当目录名会指向上级目录。 */
+    if (cleaned === '' || /^\.+$/.test(cleaned)) return 'unknown';
+    return cleaned;
 }
 
 /** 读工程目录的来源标记；没有 / 坏了都当没有。 */
@@ -517,6 +531,21 @@ function scanPageFiles(dirPath, relativePath = '') {
 }
 
 /**
+ * 把压缩包里的相对条目名拼成「一定落在 base 里」的绝对路径；越界返回 null。
+ *
+ * 压缩包条目可以是 `../x`、`/abs/x`、`C:\x`（zip-slip）：裸 `path.join` 会照单全收，
+ * 解压出来就写到了输出目录外面。所有解压入口都先过这一层。
+ */
+function safeJoin(base, entryPath) {
+    const root = path.resolve(base);
+    const target = path.resolve(root, String(entryPath ?? ""));
+    const rel = path.relative(root, target);
+    if (rel === "") return target;
+    if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return null;
+    return target;
+}
+
+/**
  * 创建 ZIP 压缩包
  */
 function createZip(sourceDir, outputPath) {
@@ -526,6 +555,10 @@ function createZip(sourceDir, outputPath) {
 
         output.on('close', () => {
             resolve(outputPath);
+        });
+        /* 写盘失败（目录不存在 / 磁盘满）时 close 不会来，必须自己把错误送出去。 */
+        output.on('error', (err) => {
+            reject(err);
         });
 
         archive.on('error', (err) => {
@@ -544,12 +577,18 @@ function createZip(sourceDir, outputPath) {
 async function extractZip(zipPath, outputDir) {
     try {
         const pendingEntries = [];
+        let skipped = 0;
 
         await new Promise((resolve, reject) => {
             fs.createReadStream(zipPath)
                 .pipe(unzipper.Parse())
                 .on('entry', (entry) => {
-                    const filePath = path.join(outputDir, entry.path);
+                    const filePath = safeJoin(outputDir, entry.path);
+                    if (filePath === null) {
+                        skipped += 1;
+                        entry.autodrain();
+                        return;
+                    }
                     const directory = path.dirname(filePath);
 
                     if (!fs.existsSync(directory)) {
@@ -573,6 +612,9 @@ async function extractZip(zipPath, outputDir) {
                 .on('close', async () => {
                     // 等待所有文件写入完成
                     await Promise.all(pendingEntries);
+                    if (skipped > 0) {
+                        console.warn(`⚠ 跳过了 ${skipped} 个越界的压缩包条目`);
+                    }
                     resolve();
                 })
                 .on('error', reject);
@@ -692,6 +734,7 @@ module.exports = {
     ensureLogin,
     scanMetaFiles,
     scanPageFiles,
+    safeJoin,
     createZip,
     extractZip,
     copyDirectory,

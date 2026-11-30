@@ -16,7 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const utils = require('./utils');
 
 // 加载 .env（统一走 utils：CRLF 行尾的坑只需要在 utils 里修一次）
@@ -41,10 +41,10 @@ const PROJECT_DIR = utils.resolveProjectDir(PROJECT_UUID, { create: false });
 
 function runScript(scriptName, args) {
     const scriptPath = path.join(__dirname, scriptName);
-    const fullArgs = [scriptPath, ...args].join(' ');
     console.log(`  执行: node ${scriptName} ${args.join(' ')}`);
     try {
-        execSync(`node ${fullArgs}`, { stdio: 'inherit', cwd: __dirname });
+        /* 用当前这个 node（桌面端是内置的那份），不靠 PATH；参数走数组，名字带空格也不用拼引号。 */
+        execFileSync(process.execPath, [scriptPath, ...args], { stdio: 'inherit', cwd: __dirname });
         return true;
     } catch (error) {
         console.error(`✗ ${scriptName} 执行失败`);

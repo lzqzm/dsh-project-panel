@@ -130,12 +130,22 @@ async function extractAndProcessDatabases(zipPath) {
 
         // 使用 unzipper 解压
         const pendingEntries = [];
+        let skippedEntries = 0;
 
         await new Promise((resolve, reject) => {
             fs.createReadStream(zipPath)
                 .pipe(unzipper.Parse())
                 .on('entry', (entry) => {
-                    const filePath = path.join(extractDir, entry.path);
+                    /*
+                        压缩包里可能存在 `../` 或绝对路径的条目：直接拼会写到输出目录外面去。
+                        解不出安全路径的条目一律丢弃，并计数告警。
+                    */
+                    const filePath = utils.safeJoin(extractDir, entry.path);
+                    if (filePath === null) {
+                        skippedEntries += 1;
+                        entry.autodrain();
+                        return;
+                    }
                     const directory = path.dirname(filePath);
 
                     if (!fs.existsSync(directory)) {
@@ -161,6 +171,10 @@ async function extractAndProcessDatabases(zipPath) {
                 })
                 .on('error', reject);
         });
+
+        if (skippedEntries > 0) {
+            console.log(`  ⚠ 跳过了 ${skippedEntries} 个越界的压缩包条目`);
+        }
 
         // 查找解压后的 databases 目录
         let onlineDatabasesDir = null;
@@ -194,16 +208,21 @@ async function extractAndProcessDatabases(zipPath) {
         }
 
         if (!onlineDatabasesDir) {
-            console.log('  ⚠ 未找到 databases 目录');
-            console.log('  调试: 解压后的目录结构:');
-            printDirTree(extractDir, '');
-            return true;
+            console.error('✗ 服务端返回的包里没有 databases 目录，本地数据库配置未改动');
+            return false;
         }
 
-        console.log(`  调试: 找到 databases 目录: ${onlineDatabasesDir}`);
-
-        // 处理数据库配置
+        // 先把清单完整解析出来，再决定要不要动本地目录
         const tempProcessed = await processDatabasesJson(onlineDatabasesDir);
+
+        if (tempProcessed.length === 0) {
+            /*
+                以前这里先删本地 databases 再写：清单为空时本地表结构被清空，循环一次都不执行，
+                还打印「处理完成」。现在清单为空直接中止，本地一个文件都不动。
+            */
+            console.error('✗ 服务端返回的数据库配置为空（或全部解析失败），本地数据库配置未改动');
+            return false;
+        }
 
         // 删除旧的 databases 目录
         if (fs.existsSync(DATABASES_DIR)) {
@@ -211,21 +230,26 @@ async function extractAndProcessDatabases(zipPath) {
         }
 
         // 重新创建并写入新的结构
-        if (tempProcessed && tempProcessed.length > 0) {
-            fs.mkdirSync(DATABASES_DIR, { recursive: true });
-            for (const { dbName, tables } of tempProcessed) {
-                const dbSubDir = path.join(DATABASES_DIR, dbName);
-                fs.mkdirSync(dbSubDir, { recursive: true });
-                for (const { tableName, tableData } of tables) {
-                    const tableFilePath = path.join(dbSubDir, `${tableName}.json`);
-                    fs.writeFileSync(tableFilePath, JSON.stringify(tableData, null, 2), 'utf-8');
-                }
+        fs.mkdirSync(DATABASES_DIR, { recursive: true });
+        for (const { dbName, tables } of tempProcessed) {
+            /* 库名 / 表名来自服务端 JSON，带 `..` 或斜杠的同样不能拼出 DATABASES_DIR。 */
+            const dbSubDir = utils.safeJoin(DATABASES_DIR, dbName);
+            if (dbSubDir === null) {
+                console.error(`✗ 跳过越界的库名: ${dbName}`);
+                continue;
             }
-            console.log(`✓ 处理了 ${tempProcessed.length} 个数据库配置`);
-            console.log(`✓ 生成了 ${tempProcessed.reduce((sum, db) => sum + db.tables.length, 0)} 个表文件`);
-        } else {
-            console.log('  ⚠ 未找到数据库配置');
+            fs.mkdirSync(dbSubDir, { recursive: true });
+            for (const { tableName, tableData } of tables) {
+                const tableFilePath = utils.safeJoin(dbSubDir, `${tableName}.json`);
+                if (tableFilePath === null) {
+                    console.error(`✗ 跳过越界的表名: ${tableName}`);
+                    continue;
+                }
+                fs.writeFileSync(tableFilePath, JSON.stringify(tableData, null, 2), 'utf-8');
+            }
         }
+        console.log(`✓ 处理了 ${tempProcessed.length} 个数据库配置`);
+        console.log(`✓ 生成了 ${tempProcessed.reduce((sum, db) => sum + db.tables.length, 0)} 个表文件`);
 
         // 清理临时目录
         await deleteDirectoryRecursive(extractDir);
@@ -234,26 +258,10 @@ async function extractAndProcessDatabases(zipPath) {
         return true;
     } catch (error) {
         console.error(`✗ 处理失败: ${error.message}`);
+        try {
+            if (fs.existsSync(extractDir)) await deleteDirectoryRecursive(extractDir);
+        } catch { /* 清理失败不影响结果 */ }
         return false;
-    }
-}
-
-// 打印目录树（用于调试）
-function printDirTree(dir, prefix) {
-    if (!fs.existsSync(dir)) return;
-
-    const items = fs.readdirSync(dir);
-    for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        const itemPath = path.join(dir, item);
-        const stat = fs.statSync(itemPath);
-        const isLast = i === items.length - 1;
-
-        console.log(`  ${prefix}${isLast ? '└── ' : '├── '}${item}${stat.isDirectory() ? '/' : ''}`);
-
-        if (stat.isDirectory()) {
-            printDirTree(itemPath, prefix + (isLast ? '    ' : '│   '));
-        }
     }
 }
 

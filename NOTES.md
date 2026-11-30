@@ -3510,3 +3510,98 @@ tarball 801.5 kB，`latest` 指向它。发版过程比预想麻烦，记下来�
 - `package.json` 的 `description` 同步。
 
 功能与 0.1.19 完全一致。
+
+## 0.1.21：一轮外部缺陷报告的修复
+
+外部同学拿 v0.1.15 做了一轮 34 个 RPC 入口、233 条断言的接口测试，报回 3 条；加上自己复查出的
+同类问题，0.1.21 一起修掉。按严重度分三批，这是第一批（安全性 + 数据损坏）：
+
+**A1 软链接能带读写穿出工作区**（`lib/index.js` ownerOf）。判断路径归属时只比字面路径，
+工作区里一个指向 `C:\Windows` 的软链接 / junction 就能读任意文件、写任意文件。现在比**真实路径**：
+新增 `realpathLoose`（逐级 `realpathSync`，不存在的尾段回退成字面拼接）与 `isLink`；`ownerOf`
+先用真实路径命中，只有「操作链接节点本身」的入口（删除 / 改名 / 移动）才额外放行字面路径。
+删除入口先 `lstat`：是链接就只删链接，不跟到目标去。
+
+**A2 删服务器档案不清 projectUuid**（`projectDeleteServer`）。注释说「引用它的工作区绑定一并清空」，
+代码只把 `serverId` 置空，`projectUuid` 留着 —— 换服务器后旧的工程 uuid 还会被套用。现在一并清掉。
+
+**A3 保存服务器无条件覆盖 username**（`projectSaveServer`）。同段其它字段都是「不给就保留」，
+只有 username 会被空串顶掉（用户只改密码时登录名就没了）。改成 `typeof === "string"` 才写。
+
+**B1 db-pull 先删后写**（`scaffold/source-db-pull.js`）。原来先删本地 `databases/` 再写；服务端
+返回空清单时，本地表结构被清空、循环一次不执行，还打印「处理完成」。现在先把清单完整解析出来，
+空清单直接报错退出、本地一个文件都不动；只有解析出内容才删旧目录。
+
+**B2/B3/B5 拉取失败却报成功**。`source-page-pull.js`：`fetchPageTree` 失败返回 `null`（和「真的
+没有页面」的空数组分开），`pullNode` 失败累加 `pullFailures`，有失败就不写「pages 整片已同步」
+的戳、退出码置 1。`source-clone.js`：只要有一片没拉到就 `process.exitCode = 1`（面板按退出码判
+成败）。`source-db-pull.js`：服务端包里没有 `databases/` 时不再 `return true`。
+
+**B4 目录丢祖先路径**（`source-page-pull.js`）。拉单个目录时 `localDir` 只拼了 `pages/<name>`，
+多层目录会被拍平到根、甚至误删同名根目录；其余分支都带着 `ancestorPath`，只有这里漏了。现在统一。
+
+**B6 子脚本用 PATH 里的 node**。`source-clone.js` / `source-push.js` 用 `execSync("node ...")`：
+PATH 里的 node 是哪个版本不确定，客户机器可能压根没装（桌面端用的是内置那份）。改成
+`execFileSync(process.execPath, [script, ...args])`，顺带解决文件名带空格要拼引号的问题。
+
+**B10 解压不防 zip-slip**。`scaffold/utils.js` 新增 `safeJoin(base, entryPath)`：拼之前按
+`path.relative` 判一次，`..` / 绝对路径一律返回 `null`；`extractZip` 与两个脚本里各自的解压循环
+全部改走它，越界条目丢弃并计数告警。库名 / 表名（来自服务端 JSON）写盘前也过一遍。
+
+验证：`lib/index.js` / `scaffold/*.js` 全部 `node --check` 通过；伪造 ctx 的端到端脚本里，工作区
+内的文件照常读写、链接指向外部的读 / 写 / 列举全部被拒、删链接只删链接且目标文件还在、重命名
+链接节点成功；`safeJoin` 对 `../x`、`a/../../x`、`/abs/x`、`C:\Windows\x` 全返回 `null`，正常
+相对路径照拼。
+
+### 同版本第二批（复查里剩下的）
+
+**B7 校验的路径越界**（`projectPushLint`）。原来只挡 `rel.startsWith("..")`，而 `pages/../../..`
+开头是正常目录名，拼完已经跑到工作区外面去递归快照了。现在先 `resolve` 再 `relative` 判一次，
+越界就跳过。
+
+**B8 `..` 当服务器文件夹名**（`serverDirKeyOf` / `serverKey`）。`http://..` 这种地址算出来的目录名
+就是 `..`，`projectTidyDirs` 会把工程目录 mkdir / rename 到工作区外面。两侧都改成：全由点组成的
+名字返回 `unknown`。
+
+**B9 跑脚本先改 `.env` 再问**（`projectRunScript`）。原来先把面板档案写进 `.env`，再判「这是外网，
+要确认」—— 用户点取消时地址已经被改掉了。现在先判要不要确认（看 `.env` 现有 SERVER_URL 与工程
+自己记的地址），确认通过才写 `.env`。
+
+**B13 平台地址不校验协议**（`lib/client.js` `platformBaseOf`）。`.env` 里写 `javascript:...`，点
+「在平台打开」就是往 about:blank 里执行脚本；同一个 base 还会被带去 POST 明文账号密码。现在只认
+`http(s)://`，其它一律当「没有地址」并提示。
+
+**B14 切工程后旧响应盖上来**（`loadConfig` / `loadScripts`）。加请求序号 + 当前目录比对，迟到的
+响应直接丢掉（否则脚本页签会显示上一个工程的档案，跑起来连错服务器）。
+
+**B15 空目录不复位推送扫描**（`loadPushStatus("")`）。空目录分支现在也递增扫描序号、收掉 busy 状态，
+在飞的旧扫描回来不会把上个目录的账本写进空状态。
+
+**B11 依赖升级**。`package.json` 加 `overrides: { "follow-redirects": "^1.16.3" }`（axios 的传递依赖，
+1.16.1 有 GHSA-mrwp-f3q8-3g9p），重装后 `npm run build:vendor` 重打了一份 0.80MB 的兜底包。
+
+**B12 发布脚本先建正式 release 再传资产**（`scripts/publish-release.mjs`）。传资产失败就会留下
+「市场点得到、下载 404」的空 release。现在先建**草稿**、传完资产再 `PATCH draft:false` 转正，失败
+时删掉草稿；另外加了「HEAD 必须就是 tag」「工作区必须干净」两道检查（`--dry-run` 只告警）。
+
+**B16/B17 配置与账本的原子写**。新增 `atomicWriteJson`（临时名带随机后缀 + rename），
+`writeConfig` / `writePushState` 都走它；`updateConfig` 改成排队执行（读-改-写不再互相覆盖）。
+
+**B18 JSON 不剥 BOM**。`readJsonIn`、页面 / API 的 page.json / meta.json、`.dsh-project-names.json`
+解析前统一 `stripBom`（Windows 记事本另存的 BOM 会让合法 JSON 被判成坏文件）。
+
+**B19 读取没有上限**。`readOpt` 超过 2MB 当「读不到」；`readPushLog` 改成只读文件尾部 4MB（原来
+整份读进来再截断，日志涨到几十 MB 时白白吃内存），从中间切进去的第一行半截 JSON 丢掉。
+
+**B20 `.env` 明文可被面板读**。`projectReadFile` 拒绝读 `.env`（页面上的地址 / 账号摘要走
+`projectListScripts`，那里已脱敏）；要看原文请用编辑器打开。
+
+**B21 `.env` 值不转义**。`envWrite` 对带首尾空格 / `#` / 引号的值加双引号并转义，host 的
+`parseEnvText` 与 scaffold 的 `loadEnv` 两侧都按同一套规则还原 —— 密码首尾空格不再被 `.trim()`
+吃掉。
+
+**卫生**：`scaffold/` 里 20 行「调试:」日志与配套的 `printDir` 删掉；`scripts/build-vendor.mjs`
+改成先打到 `scaffold/.vendor-build`、全部成功再整体替换（中途失败不会把现有 vendor 删空）。
+
+验证：以上文件全部 `node --check`；`lib/index.js` 作为模块可正常 import（`apply/inject/name` 三个
+导出齐）；`node scripts/build-vendor.mjs` 重打后 `require('./scaffold/vendor/deps.cjs')` 四个包都在。
