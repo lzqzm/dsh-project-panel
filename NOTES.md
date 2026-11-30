@@ -3723,3 +3723,33 @@ return 成「未改动」。现在只有字面完全相同才跳过；目标已�
   （`ECONNABORTED`，实际 1018ms）；持续 3 秒慢速传输（总时长远超 1 秒 timeout）正常收完
   15360 字节 —— 证明给下载加 120s 不会误杀大文件。
 
+## 0.1.25：脚本页签白屏、serverUrl 带路径导致登录 405
+
+- **修复：点「脚本」标签整片白屏（React #310）**。0.1.22 给控制台拖拽加的
+  `gripCleanupRef` + 卸载 `useEffect` 写在了 `renderScripts` 里 —— 它是按页签条件
+  调用的渲染函数，不是组件。停在文件树页签时它不执行，切到脚本页签多出 2 个 hook，
+  两次渲染 hook 数量不一致 → `React error #310`，没有 Error Boundary，整页白。
+  现在这两个 hook 移回组件主体（`runPushDoneRef` 后面），所有渲染路径都会执行；
+  `renderScripts` 里只留纯渲染代码，并加了注释说明原因。
+
+- **修复：`.project-source.json` 的 serverUrl 带路径时，跑脚本前原样写回 `.env`**。
+  客户的 serverUrl 是 `http://host:18080/youyaboot-admin/magicalcoder/index.html#/dashboard`，
+  脚本拼 `${SERVER_URL}/youyaboot-admin/...` 就叠成两段路径，登录 405；手改 `.env`
+  又会被下一次运行覆盖。现在统一过 `normalizeServerUrl()` 砍到「协议 + 主机 + 端口」，
+  用在 `projectSaveServer`、`applyConfigToEnv`、`readSourceMark`（存量脏数据自动规整）、
+  `writeSourceMark`、`projectRunScript` 五处；非 http/https 或解析不出主机 → `bad-server-url`
+  （回显原值 + 正确示例）；老的无协议 `host:port/...` 按 `http://` 补上再认。
+  工程目录的 `.project-source.json` 本身不静默改写。
+
+- **性能：日志轮询下沉到 `RunLogView` 组件**。原来 `runJob.log` 在父组件 state 里，
+  每 500ms 追加一段输出就让整个面板组件重跑（文件树、配置、菜单全部重建元素）。现在
+  轮询与日志文本都在子组件内部，父组件只在「启动 / 结束 / 清空」时更新；收尾记账
+  （`markUnitPushed` / `resyncPush` / `loadPushStatus` / 重扫）仍留父组件，由子组件
+  通过 `onFinish` 回调通知。
+
+验证：
+- `node --check lib/client.js`、`node --check lib/index.js` 通过；
+- `.ai-tmp/load-check.mjs` 用 ModuleLoader 桩实际执行整份 client.js → 模块正常注册；
+- `.ai-tmp/verify-url.mjs` 11 项断言全过：保存/写 .env/读标记/跑脚本五处规整，
+  `ftp://` 与 `C:\Windows` 被拒，脏标记跑脚本后登录地址只有一段 `/youyaboot-admin/`。
+
