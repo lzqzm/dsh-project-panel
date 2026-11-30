@@ -166,12 +166,13 @@ try {
 		headers: Object.assign({ "content-type": "application/json" }, headers),
 		body: JSON.stringify({ draft: false })
 	});
+	const final = await published.json();
 	if (!published.ok) {
-		const info = await published.json();
 		await discardDraft(release.id);
-		fail("release 转正失败 " + published.status + "：" + JSON.stringify(info).slice(0, 300));
+		fail("release 转正失败 " + published.status + "：" + JSON.stringify(final).slice(0, 300));
 	}
-	console.log("release 已发布：" + release.html_url);
+	/* 用转正后的响应：草稿阶段拿到的 html_url 还叫 untagged-xxxx，不是最终地址。 */
+	console.log("release 已发布：" + final.html_url);
 	console.log("市场安装地址（现在就指向新版）：");
 	console.log("  dsh plugin --profile web add -w \"https://github.com/" + REPO + "/releases/latest/download/" + ASSET_NAME + "\"");
 	console.log("市场卡片文案由 awesome-dsh-plugin.com 定时抓取，通常一天内刷新。");
