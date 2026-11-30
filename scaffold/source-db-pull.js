@@ -298,7 +298,7 @@ async function processDatabasesJson(databasesDir) {
 
         if (path.extname(item) === '.json') {
             try {
-                const dbData = JSON.parse(fs.readFileSync(itemPath, 'utf-8'));
+                const dbData = utils.readJsonFile(itemPath);
 
                 const dbName = dbData.name || path.basename(item, '.json');
                 const tables = [];

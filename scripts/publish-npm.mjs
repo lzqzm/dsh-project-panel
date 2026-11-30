@@ -14,7 +14,7 @@
  *   再发到 npm。源仓库、tag、Release 资产一律不动。
  *
  * 用法：
- *   node scripts/publish-npm.mjs [--dry-run] [--otp 123456]
+ *   node scripts/publish-npm.mjs [--dry-run] [--otp 123456] [--tag beta]
  *
  * 前置：npm 已登录（npm login --registry=https://registry.npmjs.org），
  *       账号要有 @lzqzm 这个 scope（npm 用户名 lzqzm 自带同名 scope）。
@@ -31,6 +31,9 @@ const ROOT = resolve(process.argv[1], '../..');
 const dryRun = process.argv.includes('--dry-run');
 const otpIndex = process.argv.indexOf('--otp');
 const otp = otpIndex >= 0 ? (process.argv[otpIndex + 1] ?? '') : '';
+/* 预发版本用它挂到 beta/next 上，别把 0.1.22-beta.1 顶成 latest。 */
+const tagIndex = process.argv.indexOf('--tag');
+const distTag = tagIndex >= 0 ? (process.argv[tagIndex + 1] ?? '') : '';
 
 function run(cmd, args, opts = {}) {
 	return execFileSync(cmd, args, { cwd: ROOT, encoding: 'utf8', ...opts });
@@ -122,6 +125,7 @@ try {
 	// 6. 发布（账号开了 2FA 时带 --otp <6 位验证码>；用安全密钥则 npm 会打开浏览器）
 	const publishArgs = ['publish', dir, '--registry', REGISTRY, '--access', 'public'];
 	if (otp) publishArgs.push('--otp', otp);
+	if (distTag !== '') publishArgs.push('--tag', distTag);
 	const npmEntry = npmCli();
 	const published = npmEntry
 		? spawnSync(process.execPath, [npmEntry, ...publishArgs], { cwd: ROOT, stdio: 'inherit' })

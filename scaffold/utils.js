@@ -87,8 +87,18 @@ function loadEnv() {
 }
 
 /**
- * 生成 UUID v4
+ * 读 JSON 文件并剥掉 BOM。
+ *
+ * 记事本「另存为 UTF-8」会在文件开头写 EF BB BF，`JSON.parse` 遇到它直接抛
+ * `Unexpected token`；之前各脚本都是裸 parse，带 BOM 的 meta.json / page.json
+ * 会被当成坏文件跳过（推送上去少一个接口，还不容易发现）。
  */
+function readJsonFile(file) {
+    const text = fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '');
+    return JSON.parse(text);
+}
+
+/** 生成 UUID v4（去掉横杠，平台要这种形态）。 */
 function generateUUID() {
     return crypto.randomUUID().replace(/-/g, '');
 }
@@ -367,11 +377,22 @@ function loginCandidates(serverUrl) {
             }
         });
     }
-    list.push({
-        mode: 'server',
-        url: `${serverUrl}/youyaboot-admin/magical_lowcode/server/web/login`,
-        body: { userName: process.env.USERNAME || '', password: process.env.PASSWORD || '' }
-    });
+    /*
+        业务账号只在 .env 真配了 USERNAME 时才作为候选：原来这里写
+        `process.env.USERNAME || ''`，Windows 会给每个进程塞一个同名的系统变量
+        （当前登录账户），于是没配 .env 的用户会拿「Administrator」去登录，
+        得到的是「用户名或密码错误」，看不出是没配置 —— 把空用户名直接跳过，
+        让下面的报错能说清「.env 里缺 USERNAME」。
+    */
+    const userUser = process.env.USERNAME || '';
+    const userPwd = process.env.PASSWORD || '';
+    if (userUser !== '') {
+        list.push({
+            mode: 'server',
+            url: `${serverUrl}/youyaboot-admin/magical_lowcode/server/web/login`,
+            body: { userName: userUser, password: userPwd }
+        });
+    }
     return list;
 }
 
@@ -399,6 +420,9 @@ function isLoginOk(data) {
 function login(serverUrl, username, password, projectDir) {
     const cookiesFile = path.join(projectDir, '.cookies');
     const candidates = loginCandidates(serverUrl);
+    if (candidates.length === 0) {
+        throw new Error('登录失败: .env 里没有可用的登录账号 —— 请填 USERNAME / PASSWORD（或用 ADMIN_USERNAME / ADMIN_PASSWORD）');
+    }
     let lastError = '';
 
     for (const cfg of candidates) {
@@ -406,12 +430,29 @@ function login(serverUrl, username, password, projectDir) {
             // 密码不拼进命令行，body 从 stdin 递进去：既躲开 Windows cmd.exe 的引号转义地狱，
             // 也不让密码出现在进程列表里。
             const cmd = `curl -s -c "${cookiesFile}" -X POST "${cfg.url}" -H "Content-Type: application/json" --data-binary @-`;
-            const response = execSync(cmd, { encoding: 'utf-8', input: JSON.stringify(cfg.body) });
+            /*
+                必须带 timeout：服务器挂住时 curl 会一直等，脚本看起来就是「卡在那不动」，
+                面板那头只能等用户手动杀掉。20 秒足够一次登录往返。
+            */
+            const response = execSync(cmd, { encoding: 'utf-8', input: JSON.stringify(cfg.body), timeout: 20000 });
 
-            if (response.includes('"code":0')) {
+            /*
+                判定统一走 isLoginOk：原来这里只认 `"code":0`，而设计器登录返回的是
+                `{"code":200,...}` / `{"flag":true}`，被当成失败后还会继续拿同一套凭据
+                再试一次，最后把「登录失败」的锅扣在密码上。响应不是 JSON（登录页 HTML、
+                网关错误页）也算失败，把原文截断后带进报错里。
+            */
+            let data = null;
+            try {
+                data = JSON.parse(String(response).trim());
+            } catch {
+                data = null;
+            }
+            if (isLoginOk(data) === true) {
                 return cookiesFile;
             }
-            lastError = `登录失败: ${response}`;
+            const desc = data !== null && typeof data === 'object' && typeof data.desc === 'string' ? data.desc : '';
+            lastError = `登录失败${desc === '' ? '' : '（' + desc + '）'}: ${String(response).slice(0, 300)}`;
         } catch (error) {
             lastError = `登录失败: ${error.message}`;
         }
@@ -719,6 +760,7 @@ module.exports = {
     SOURCE_FILE,
     loadDep,
     loadEnv,
+    readJsonFile,
     generateUUID,
     serverKey,
     readSource,

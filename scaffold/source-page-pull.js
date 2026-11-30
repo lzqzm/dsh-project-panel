@@ -62,7 +62,7 @@ if (PROJECT_UUID) {
         const manifestPath = path.join(__dirname, dir, 'manifest.json');
         if (fs.existsSync(manifestPath)) {
             try {
-                const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+                const manifest = utils.readJsonFile(manifestPath);
                 if (manifest.projectUuid) {
                     projectDir = path.join(__dirname, dir);
                     break;

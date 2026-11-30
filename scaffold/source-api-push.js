@@ -23,7 +23,9 @@
 // 设置控制台编码为 UTF-8
 try {
     require('child_process').execSync('chcp 65001 > nul', { stdio: 'ignore', shell: true });
-} catch (e) {}
+} catch {
+    // chcp 没有/没权限都无所谓：下面 stdout 还会再 setEncoding('utf8')，中文也照常。
+}
 
 // 设置 process.stdout 和 process.stderr 的编码
 if (process.stdout && process.stdout.setEncoding) {
@@ -32,16 +34,6 @@ if (process.stdout && process.stdout.setEncoding) {
 if (process.stderr && process.stderr.setEncoding) {
     process.stderr.setEncoding('utf8');
 }
-
-// 解决 Windows 下的中文编码问题
-try {
-    // 设置控制台输出编码
-    process.env.JS_UTC_MS = 'true';
-    // 确保正确的中文显示
-    if (typeof process !== 'undefined' && process.binding && process.binding('natives')) {
-        // Node.js 原生设置
-    }
-} catch (e) {}
 
 const fs = require('fs');
 const path = require('path');
@@ -106,7 +98,7 @@ if (PROJECT_UUID) {
         const manifestPath = path.join(__dirname, dir, 'manifest.json');
         if (fs.existsSync(manifestPath)) {
             try {
-                const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+                const manifest = utils.readJsonFile(manifestPath);
                 if (manifest.projectUuid) {
                     projectDir = path.join(__dirname, dir);
                     break;
@@ -152,24 +144,46 @@ async function main() {
         // 改成 --data-binary @- 从 stdin 喂 JSON body。
         // 后台管理登录优先（多数业务接口认它的会话），那对凭据不对时接着试业务账号登录。
         const candidates = utils.loginCandidates(SERVER_URL);
+        if (candidates.length === 0) {
+            console.error('✗ 登录失败: .env 里没有可用的登录账号 —— 请填 USERNAME / PASSWORD（或用 ADMIN_USERNAME / ADMIN_PASSWORD）');
+            process.exit(1);
+        }
         let loggedIn = false;
         let lastError = '';
 
         for (const cfg of candidates) {
-            const loginCmd = `curl -s -c "${cookiesFile}" -X POST "${cfg.url}" -H "Content-Type: application/json" --data-binary @-`;
-            const loginResponse = execSync(loginCmd, {
-                encoding: 'utf-8',
-                input: JSON.stringify(cfg.body)
-            });
+            try {
+                const loginCmd = `curl -s -c "${cookiesFile}" -X POST "${cfg.url}" -H "Content-Type: application/json" --data-binary @-`;
+                const loginResponse = execSync(loginCmd, {
+                    encoding: 'utf-8',
+                    input: JSON.stringify(cfg.body),
+                    /* 服务器挂住时别让这个脚本无限等下去。 */
+                    timeout: 20000
+                });
 
-            if (loginResponse.includes('"code":0')) {
-                if (cfg.mode === 'server' && candidates.length > 1) {
-                    console.log('  · 后台账号登录没通过，已改用业务账号登录');
+                /*
+                    判定统一走 utils.isLoginOk（code 0/200 与 flag:true 都算成功）。
+                    原来只认 `"code":0`，设计器登录返回 200 时会被当失败，继续用同一套
+                    凭据再试，最后报「登录失败」却看不出是判定写窄了。
+                */
+                let data = null;
+                try {
+                    data = JSON.parse(String(loginResponse).trim());
+                } catch {
+                    data = null;
                 }
-                loggedIn = true;
-                break;
+                if (utils.isLoginOk(data) === true) {
+                    if (cfg.mode === 'server' && candidates.length > 1) {
+                        console.log('  · 后台账号登录没通过，已改用业务账号登录');
+                    }
+                    loggedIn = true;
+                    break;
+                }
+                lastError = String(loginResponse).slice(0, 300);
+            } catch (error) {
+                /* 某个候选连不上/超时，不能把整个推送带崩，记下来试下一个。 */
+                lastError = error.message;
             }
-            lastError = loginResponse;
         }
 
         if (!loggedIn) {
@@ -215,7 +229,7 @@ async function main() {
                         const apiMetaPath = path.join(dir.dirPath, apiSubDir, 'meta.json');
                         if (fs.existsSync(apiMetaPath)) {
                             try {
-                                const apiMeta = JSON.parse(fs.readFileSync(apiMetaPath, 'utf-8'));
+                                const apiMeta = utils.readJsonFile(apiMetaPath);
                                 if (apiMeta.id == apiId || apiMeta.id === apiId) {
                                     targetPath = path.join(dir.dirPath, apiSubDir);
                                     targetId = apiId;
@@ -260,8 +274,8 @@ async function main() {
 
             console.log(`  准备 API: ${relativePath}`);
 
-            // 读取并合并到 metaData
-            const metaData = JSON.parse(fs.readFileSync(metaJsonPath, 'utf-8'));
+            // 读取并合并到 metaData（走 readJsonFile：会剥 BOM）
+            const metaData = utils.readJsonFile(metaJsonPath);
 
             if (fs.existsSync(scriptFile)) {
                 metaData.script = fs.readFileSync(scriptFile, 'utf-8');
@@ -336,7 +350,7 @@ async function main() {
 
                     if (fs.existsSync(metaJsonPath)) {
                         try {
-                            const metaData = JSON.parse(fs.readFileSync(metaJsonPath, 'utf-8'));
+                            const metaData = utils.readJsonFile(metaJsonPath);
 
                             if (relativePath) {
                                 // 子目录下的 meta.json 是 API 目录
@@ -392,13 +406,9 @@ async function main() {
 
         const importUrl = `${SERVER_URL}/youyaboot-admin/magicalcoder/user/project/api-import?projectUuid=${PROJECT_UUID}&apiId=${targetId || ''}`;
 
-        // 使用 curl 上传文件
-        const uploadCmd = `curl -s -b "${cookiesFile}" -X POST "${importUrl}" -F "file=@${tempZipPath}"`;
+        // 使用 curl 上传文件（--max-time 兜住大包/网络卡住的情况）
+        const uploadCmd = `curl -s --max-time 300 -b "${cookiesFile}" -X POST "${importUrl}" -F "file=@${tempZipPath}"`;
         const uploadResponse = execSync(uploadCmd, { encoding: 'utf-8' });
-
-        // 清理临时文件
-        fs.unlinkSync(tempZipPath);
-        fs.rmdirSync(tempDir, { recursive: true });
 
         try {
             const result = JSON.parse(uploadResponse);
@@ -415,9 +425,23 @@ async function main() {
             process.exit(1);
         }
 
-        // 清理 cookies
+        /*
+            清理放在「确认上传成功」之后，而且自己吞错误：
+            原来先 unlink 再判结果，文件被占用时会抛 EPERM，直接跳进 catch 报
+            「推送失败」—— 实际上线上已经传上去了。临时文件删不掉不影响结果。
+        */
+        try {
+            fs.unlinkSync(tempZipPath);
+        } catch { /* 删不掉留着，下次跑会再清 */ }
+        try {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+        } catch { /* 同上 */ }
+
+        // 清理 cookies（删不掉也不影响已经成功的结果）
         if (fs.existsSync(cookiesFile)) {
-            fs.unlinkSync(cookiesFile);
+            try {
+                fs.unlinkSync(cookiesFile);
+            } catch { /* 忽略 */ }
         }
 
         console.log('');
@@ -434,11 +458,15 @@ async function main() {
 
         // 清理临时目录
         if (tempDir && fs.existsSync(tempDir)) {
-            fs.rmdirSync(tempDir, { recursive: true });
+            try {
+                fs.rmSync(tempDir, { recursive: true, force: true });
+            } catch { /* 清理失败不该盖掉真正的错误 */ }
         }
 
         if (fs.existsSync(cookiesFile)) {
-            fs.unlinkSync(cookiesFile);
+            try {
+                fs.unlinkSync(cookiesFile);
+            } catch { /* 同上 */ }
         }
         process.exit(1);
     }

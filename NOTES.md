@@ -3605,3 +3605,71 @@ PATH 里的 node 是哪个版本不确定，客户机器可能压根没装（桌
 
 验证：以上文件全部 `node --check`；`lib/index.js` 作为模块可正常 import（`apply/inject/name` 三个
 导出齐）；`node scripts/build-vendor.mjs` 重打后 `require('./scaffold/vendor/deps.cjs')` 四个包都在。
+
+## 0.1.22：把剩下的一层卫生问题收掉
+
+0.1.21 之后那份复查清单里还剩一批「不致命但迟早难受」的项，这一版一起清掉。
+
+**改名只改大小写会被静默吞掉**（`projectRenameEntry`）。判断「名字没变」原来走
+`normalizeForCompare`，Windows 上它把 `Foo` 和 `foo` 当同一个，用户真想要的大小写改名直接被
+return 成「未改动」。现在只有字面完全相同才跳过；目标已存在时用 `realpathLoose` 判是不是同一条目
+（是就继续 rename，不是才报「已经有同名的了」）。
+
+**校验缓存只进不出**（`lintCache`）。加 `LINT_CACHE_MAX = 600`，超了按插入顺序丢最早的一条 ——
+面板开一整天，每个展开过的祖先目录都会留下一份完整校验结果。
+
+**杀进程树的 taskkill 没有 error 监听**（`killTree`）。`spawn` 失败会发 `'error'`，没人接就是
+未捕获异常。补一个空监听，下面还有 `child.kill()` 兜底。
+
+**`.env` 备份互相删**（`backupEnvFile`）。备份名前缀是 `basename(root) + "-"`，工作区 `a` 与
+`a-b` 会互相 `startsWith`，清理 `a` 时顺手删掉 `a-b` 的备份；同一毫秒两次写还会重名覆盖。
+现在名字末尾加 4 位随机串，清理时只认「时间戳-随机串.env」这一种形态。
+
+**RPC 请求体没有上限**（`readArgs`）。本地端口谁都能连，真有人灌几十兆 JSON 能把内存顶满。
+`content-length` 与读到的正文都限 8MB。
+
+**临时文件清理漏了新名字**（`projectRunScript`）。原来只清 `.temp_page_push_*` / `.temp_api_push_*`，
+脚本后来改用 `.temp-push-api-*.zip` / `.temp-page-*.zip` / `.temp-extract-page-*` 这一套命名，
+被杀掉之后就留在工程根下。改成按「`.temp` + 分隔符 + 已知词」统一清，文件和目录都删。
+
+**目录加载会永久停在「读取中」**（`loadLevel`）。8 秒兜底有两个毛病：`setTimeout` 从不
+`clearTimeout`（每次加载留一个定时器）；第二次重发是裸 `await`，它不回就永远 loading。现在两次
+都带超时、`finally` 里清定时器，最后一次仍不回就落成错误状态。
+
+**`readPageUuid` 硬编码反斜杠**（`readPageUuid`）。`folder + "\\page.json"` 在非 Windows 的 host
+永远读不到 page.json。改成 `/` 拼接。
+
+**✗ 提示每次渲染都全表扫描**（`badIssuesOf`）。原来每个聚合节点都遍历一遍整张 pushMap；现在按
+`dir -> 子孙 issues` 建索引，用 `WeakMap` 以 pushMap 快照为键，快照换新才重建。
+
+**每个工程目录都留一份整树状态**（`dirStatesRef`）。加 `DIR_STATE_MAX = 8` 的 LRU，命中时把条目
+挪到队尾。
+
+**两个定时器/监听器的泄漏**：`openInTree` 的 280ms 滚动定时器改成 ref 保存（连点互相取消、卸载
+清理）；控制台高度拖拽的 `mousemove`/`mouseup` 与 `body.cursor` 改成可从卸载路径清理
+（`gripCleanupRef`）。
+
+**脚手架脚本的判定与清理**
+- `utils.js` 新增并导出 `readJsonFile`（读 JSON 前剥 BOM）；`loginCandidates` 不再用
+  `process.env.USERNAME` 兜底（Windows 会把它设成当前账户名，没配 `.env` 的人会拿
+  `Administrator` 去登录，报「用户名或密码错误」）；`login` 统一用 `isLoginOk` 判定（原来只认
+  `"code":0`，设计器登录返回 `code:200` 会被当失败）、curl 加 20 秒超时、没有可用账号时直接
+  说清「.env 里缺 USERNAME」。
+- `source-api-push.js`：删掉无用的 `chcp` 死代码块与空 catch；登录循环加 `try/catch` +
+  `isLoginOk` + 超时；上传 curl 加 `--max-time 300`；清理临时文件挪到「确认上传成功」之后，
+  `unlink`/`rm` 各自吞错 —— 原来文件被占用时清理抛错，直接报「推送失败」，可线上其实已经传上去了
+  （`page-push.js` 同样处理）。`rmdirSync{recursive}` 换成 `rmSync`。
+- 各脚本读 `meta.json` / `page.json` / `manifest.json` 统一走 `utils.readJsonFile`（api-push 4 处、
+  page-push 5 处、page-pull / db-pull / api-pull 各 1 处）。
+- 暂时没改：`source-api-push.js` 用「目录深度」区分 API 与目录（顶层 meta 当目录、子层当 API）。
+  这是平台自己的导出约定，改成按字段猜反而容易推错，先保留。
+
+**打包与发布**
+- `package.json` 加 `prepack`：`build:vendor && build:editor`，避免忘记重打 vendor / 编辑器产物。
+- `scripts/publish-npm.mjs` 支持 `--tag`（预发版本挂 beta/next，别顶掉 latest）。
+- `lib/client.editor.js` 用当前 esbuild 重打（651.6kb）。
+
+验证：13 个改动文件 `node --check` 全过；`require('./scaffold/utils.js')` 的 `readJsonFile` /
+`safeJoin` / `isLoginOk` 都是函数；`node scripts/build-vendor.mjs` 重打 0.80MB、四个转发包齐全；
+`npm run build:editor` 正常产出。
+

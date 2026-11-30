@@ -65,7 +65,7 @@ if (PROJECT_UUID) {
         const manifestPath = path.join(__dirname, dir, 'manifest.json');
         if (fs.existsSync(manifestPath)) {
             try {
-                const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+                const manifest = utils.readJsonFile(manifestPath);
                 if (manifest.projectUuid) {
                     projectDir = path.join(__dirname, dir);
                     break;
@@ -98,7 +98,7 @@ function preparePage(pageDir) {
     }
 
     try {
-        const pageData = JSON.parse(fs.readFileSync(pageJsonPath, 'utf-8'));
+        const pageData = utils.readJsonFile(pageJsonPath);
 
         // 读取 html、css、js 并合并到 pageData
         if (fs.existsSync(htmlFile)) {
@@ -168,7 +168,7 @@ function restorePage(pageDir) {
     }
 
     try {
-        const pageData = JSON.parse(fs.readFileSync(pageJsonPath, 'utf-8'));
+        const pageData = utils.readJsonFile(pageJsonPath);
 
         // 分离出 html、css、javascript 到独立文件
         if (pageData.html) {
@@ -368,7 +368,7 @@ async function main() {
             console.log(`  准备页面: ${relativePath}`);
 
             // 读取并合并到 pageData
-            const pageData = JSON.parse(fs.readFileSync(pageJsonPath, 'utf-8'));
+            const pageData = utils.readJsonFile(pageJsonPath);
 
             if (fs.existsSync(htmlFile)) {
                 pageData.html = fs.readFileSync(htmlFile, 'utf-8');
@@ -420,7 +420,7 @@ async function main() {
             copyAndPreparePage(targetPath, destPageDir, pageName);
 
             // 如果是目录（dir: true），递归复制所有子页面
-            const targetPageData = JSON.parse(fs.readFileSync(targetPageJsonPath, 'utf-8'));
+            const targetPageData = utils.readJsonFile(targetPageJsonPath);
             if (targetPageData.dir === true) {
                 copyAllPages(targetPath, destPageDir, pageName);
             }
@@ -502,9 +502,17 @@ async function main() {
             }
         }
 
-        // 清理临时文件
-        fs.unlinkSync(tempZipPath);
-        fs.rmSync(tempDir, { recursive: true, force: true });
+        /*
+            清理放到「判定上传结果」之后，且吞掉清理错误：
+            原来先 unlink 再判结果，文件被占用/已不存在时 unlink 抛错，直接跳进
+            catch 报「推送失败」—— 线上其实已经更新了，用户会以为是失败又推一遍。
+        */
+        try {
+            fs.unlinkSync(tempZipPath);
+        } catch { /* 删不掉留着，下次跑再清 */ }
+        try {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+        } catch { /* 同上 */ }
 
         if (isUploadOk(result)) {
             console.log('✓ 上传成功');
