@@ -98,6 +98,23 @@ function readJsonFile(file) {
     return JSON.parse(text);
 }
 
+/**
+ * 判断一个 meta.json 是 API 还是目录。
+ *
+ * 推送时不能按「第几层目录」判：原来顶级目录 = 目录、子级 = API，于是
+ *   - API 直接放在 apis/ 下（没建分组目录）→ 被当成目录，推上去就丢了；
+ *   - 分组目录再分一层 → 被当成 API，推了个目录对象上去。
+ * API 的 meta 一定带 method / fullPath（见 project-rules.md），目录对象的 meta 没有。
+ *
+ * @returns {'api' | 'directory' | 'unknown'}
+ */
+function classifyApiMeta(meta) {
+    if (meta === null || typeof meta !== 'object') return 'unknown';
+    if (typeof meta.method === 'string' && meta.method !== '') return 'api';
+    if (typeof meta.fullPath === 'string' && meta.fullPath !== '') return 'api';
+    return 'directory';
+}
+
 /** 生成 UUID v4（去掉横杠，平台要这种形态）。 */
 function generateUUID() {
     return crypto.randomUUID().replace(/-/g, '');
@@ -761,6 +778,7 @@ module.exports = {
     loadDep,
     loadEnv,
     readJsonFile,
+    classifyApiMeta,
     generateUUID,
     serverKey,
     readSource,

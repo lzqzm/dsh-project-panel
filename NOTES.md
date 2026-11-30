@@ -3673,3 +3673,29 @@ return 成「未改动」。现在只有字面完全相同才跳过；目标已�
 `safeJoin` / `isLoginOk` 都是函数；`node scripts/build-vendor.mjs` 重打 0.80MB、四个转发包齐全；
 `npm run build:editor` 正常产出。
 
+
+## 0.1.23：性能和交互上的最后一层
+
+0.1.21 / 0.1.22 把「会不会出错、会不会把数据弄坏」收完了，这一版只动「大工程里会不会卡」。
+
+- **补校验分批回来不再每批换整张节点表**：`mergeLintInto` 返回的是新 Map，一换引用，
+  依赖 pushMap 的 memo（图标染色、聚合徽章、整棵展开树）全部失效。现在攒 4 批
+  （1200 个单元）合并一次，几千个单元的工程少几十次整树重渲染。
+- **拖选高亮按帧合并**：原来鼠标每进一行就 `setSnippet` 一次，一次就是整段代码（几千行）
+  重渲染。改成 requestAnimationFrame 合并到最新一行，一帧最多渲染一次。
+- **脚本跑完重读标签页改成并行**：原来对每个已打开的标签页串行 `await projectReadFile`，
+  开五六个标签的用户跑完脚本要干等好几秒。
+- **剪贴板按真实结果提示**：`navigator.clipboard.writeText` 返回 Promise，被拒时原来
+  `void` 掉、提示照样说「已复制」，粘出来是上一次的内容。现在失败会明说，并提示手动复制。
+- **openResource 的失败有出口**：宿主回调同步抛错或返回 rejected Promise 时给一条提示，
+  不再是控制台里一条没人看的 unhandled rejection。
+- **API 推送的「API / 目录」判型看内容不看层级**：原来顶级目录 = 目录、子级 = API，
+  API 直接放在 `apis/` 下会被当目录推丢，多一层分组目录又会被当 API。现在按 meta 里
+  有没有 `method` / `fullPath` 判（见 project-rules.md），与放在第几层无关。
+- **子脚本执行加超时**：`source-clone.js` / `source-push.js` 的 execFileSync 加 30 分钟、
+  `source-api-push.js` 上传的 execSync 加 6 分钟兜底 —— 服务器不回包时脚本会明确失败，
+  而不是永远停在「执行中」。
+
+验证：改动文件全部 `node --check` 通过；`node scripts/build-vendor.mjs` 与
+`npm run build:editor` 重打正常；`utils.classifyApiMeta` 的判型用例 6 项断言全过
+（method API / fullPath API / 目录对象 / 空值 / 空 method / readJsonFile 剥 BOM）。

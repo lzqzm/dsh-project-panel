@@ -44,7 +44,12 @@ function runScript(scriptName, args) {
     console.log(`  执行: node ${scriptName} ${args.join(' ')}`);
     try {
         /* 用当前这个 node（桌面端是内置的那份），不靠 PATH；参数走数组，名字带空格也不用拼引号。 */
-        execFileSync(process.execPath, [scriptPath, ...args], { stdio: 'inherit', cwd: __dirname });
+        execFileSync(process.execPath, [scriptPath, ...args], {
+            stdio: 'inherit',
+            cwd: __dirname,
+            /* 子脚本卡住（服务器不回包）时别让整次推送永远停在「执行中」。 */
+            timeout: 30 * 60 * 1000
+        });
         return true;
     } catch (error) {
         console.error(`✗ ${scriptName} 执行失败`);

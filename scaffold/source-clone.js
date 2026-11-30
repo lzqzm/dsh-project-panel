@@ -98,7 +98,9 @@ function runScript(scriptName, args = []) {
         */
         execFileSync(process.execPath, [scriptPath, ...args], {
             stdio: 'inherit',
-            cwd: __dirname
+            cwd: __dirname,
+            /* 单个子脚本挂死（服务器不回包、curl 卡住）时别让整次克隆永远停在「执行中」。 */
+            timeout: 30 * 60 * 1000
         });
         console.log('');
         return true;

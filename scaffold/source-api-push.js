@@ -352,11 +352,13 @@ async function main() {
                         try {
                             const metaData = utils.readJsonFile(metaJsonPath);
 
-                            if (relativePath) {
-                                // 子目录下的 meta.json 是 API 目录
+                            /*
+                                不能只按「第几层目录」判型（见 utils.classifyApiMeta 的注释）：
+                                API 直接放在 apis/ 下会被当成目录推丢，多一层分组目录又会被当成 API。
+                            */
+                            if (utils.classifyApiMeta(metaData) === 'api') {
                                 allApiList.push(metaData);
                             } else {
-                                // 顶级目录的 meta.json 是目录
                                 allDirMetas.push(metaData);
                             }
                         } catch (e) {
@@ -408,7 +410,8 @@ async function main() {
 
         // 使用 curl 上传文件（--max-time 兜住大包/网络卡住的情况）
         const uploadCmd = `curl -s --max-time 300 -b "${cookiesFile}" -X POST "${importUrl}" -F "file=@${tempZipPath}"`;
-        const uploadResponse = execSync(uploadCmd, { encoding: 'utf-8' });
+        /* curl 自己带 --max-time，这里再兜一层：超时直接抛错，不会让面板以为脚本还活着。 */
+        const uploadResponse = execSync(uploadCmd, { encoding: 'utf-8', timeout: 360000 });
 
         try {
             const result = JSON.parse(uploadResponse);
