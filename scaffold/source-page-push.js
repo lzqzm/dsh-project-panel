@@ -275,6 +275,108 @@ async function loginForPagePush() {
     return cookie;
 }
 
+/**
+ * 查页面树里有没有这个 uuid。
+ *
+ * page-import 偶尔返回 code 0 但并没有真的落库（客户实测：新建页面推上去，
+ * 平台树里没有这一页）。推完再查一次树，能把这种「假成功」当场抓出来。
+ * 返回 true / false；查不了（网络、接口报错）返回 null，调用方不据此判失败。
+ */
+async function pageExistsInTree(uuid, cookie) {
+    const url = `${SERVER_URL}/youyaboot-admin/magicalcoder/user/project/page-tree?projectUuid=${PROJECT_UUID}`;
+    try {
+        const response = await axios.get(url, {
+            headers: { 'Cookie': cookie },
+            timeout: 30000
+        });
+        const data = response.data;
+        if (data === null || typeof data !== 'object') return null;
+        if (data.code !== 0 && data.code !== 200) return null;
+        const walk = (nodes) => {
+            if (Array.isArray(nodes) !== true) return false;
+            for (const one of nodes) {
+                if (one === null || typeof one !== 'object') continue;
+                if (String(one.uuid ?? '') === uuid) return true;
+                if (walk(one.children) === true) return true;
+            }
+            return false;
+        };
+        return walk(data.data);
+    } catch (error) {
+        console.warn(`  （校验页面树失败：${error.message}，跳过校验）`);
+        return null;
+    }
+}
+
+/**
+ * 在平台上新建一个页面（平台自己的接口，页面 uuid 由平台生成）。
+ *
+ * 客户在平台页面管理里手动新建时，浏览器发的是：
+ *   POST /youyaboot-admin/magical_lowcode/user/page/save
+ *   { projectUuid, catalogUuid, dir: false, name, desc }
+ * 返回 data 就是新页面的 uuid。
+ *
+ * 关键在 catalogUuid：它决定页面挂在哪个目录下。page-import 不认嵌套层级，
+ * 所以「新建页面」要先走这里把页面建到正确的父目录，再用 import 推内容。
+ */
+async function createPageOnPlatform(catalogUuid, name, cookie) {
+    const url = `${SERVER_URL}/youyaboot-admin/magical_lowcode/user/page/save`;
+    const body = {
+        projectUuid: PROJECT_UUID,
+        catalogUuid: catalogUuid,
+        dir: false,
+        name: name,
+        desc: ''
+    };
+    const response = await axios.post(url, body, {
+        headers: { 'Content-Type': 'application/json', 'Cookie': cookie },
+        timeout: 30000
+    });
+    const data = response.data;
+    if (data === null || typeof data !== 'object') return '';
+    if (data.flag !== true && data.code !== 0 && data.code !== 200) return '';
+    return typeof data.data === 'string' ? data.data : '';
+}
+
+/**
+ * 平台自己建页时 uuid 由平台生成，本地要跟着改：
+ * page.json 的 uuid、三件套里的 mc-page-id、以及 `.panel-pending-pages.json` 的键。
+ * 不改的话，下次推送会拿旧 uuid 去平台查，永远找不到。
+ */
+function applyPlatformUuid(localDir, localUuid, platformUuid, projectRoot) {
+    if (typeof localUuid !== 'string' || typeof platformUuid !== 'string') return;
+    if (localUuid === '' || platformUuid === '' || localUuid === platformUuid) return;
+
+    const jsonPath = path.join(localDir, 'page.json');
+    if (fs.existsSync(jsonPath) === true) {
+        const data = utils.readJsonFile(jsonPath);
+        data.uuid = platformUuid;
+        fs.writeFileSync(jsonPath, JSON.stringify(data, null, 2) + '\n', 'utf-8');
+    }
+
+    for (const name of ['index.html', 'page.css', 'page.js']) {
+        const file = path.join(localDir, name);
+        if (fs.existsSync(file) !== true) continue;
+        const text = fs.readFileSync(file, 'utf-8');
+        if (text.includes(localUuid) !== true) continue;
+        fs.writeFileSync(file, text.split(localUuid).join(platformUuid), 'utf-8');
+    }
+
+    const pendingPath = path.join(projectRoot, '.panel-pending-pages.json');
+    if (fs.existsSync(pendingPath) === true) {
+        const pending = utils.readJsonFile(pendingPath);
+        if (pending !== null && typeof pending === 'object' && pending.pages !== null && typeof pending.pages === 'object') {
+            if (pending.pages[localUuid] !== undefined) {
+                pending.pages[platformUuid] = pending.pages[localUuid];
+                delete pending.pages[localUuid];
+                fs.writeFileSync(pendingPath, JSON.stringify(pending, null, 2) + '\n', 'utf-8');
+            }
+        }
+    }
+
+    console.log(`✓ 本地 uuid 已同步为平台 uuid: ${platformUuid}`);
+}
+
 async function main() {
     console.log('========================================');
     console.log('  推送页面到线上');
@@ -343,6 +445,44 @@ async function main() {
             console.log(`✓ 目标 UUID: ${targetUuid}`);
         }
 
+        /*
+            新建页面（平台还没有这个 uuid）时，page-import 只更新、不会创建：
+            实测返回 {new:0, updated:1}。所以先调平台的 page/save 按 catalogUuid
+            把页面建到正确父目录，拿到平台 uuid，再用 import 推内容。
+        */
+        let pushUuid = String(targetUuid ?? '');
+        const localUuid = pushUuid;
+        if (localUuid !== '') {
+            const parentJsonPath = path.join(path.dirname(targetPath), 'page.json');
+            let catalogUuid = '';
+            if (fs.existsSync(parentJsonPath) === true) {
+                const parentData = utils.readJsonFile(parentJsonPath);
+                catalogUuid = String((parentData && parentData.uuid) || '');
+            }
+
+            const exists = await pageExistsInTree(localUuid, cookieString);
+            if (exists === false) {
+                if (catalogUuid === '') {
+                    console.warn('⚠ 这一页在平台上没有，本地也找不到父目录 uuid —— 只能按原 uuid 推送，位置可能会在根目录');
+                } else {
+                    console.log(`  平台上没有这一页，先建到目录 ${catalogUuid} 下...`);
+                    try {
+                        const created = await createPageOnPlatform(catalogUuid, path.basename(targetPath), cookieString);
+                        if (created !== '') {
+                            pushUuid = created;
+                            console.log(`  ✓ 平台已建页: ${created}（本地 uuid 之后回写）`);
+                        } else {
+                            console.warn('  ⚠ 平台建页失败（返回里没有 uuid），继续按原 uuid 推送');
+                        }
+                    } catch (error) {
+                        console.warn(`  ⚠ 平台建页失败：${error.message}`);
+                    }
+                }
+            } else {
+                console.log('✓ 平台已有这一页，直接推内容');
+            }
+        }
+
         // 步骤 3: 准备页面（合并 html/css/js 到 page.json）
         console.log('');
         console.log('[3/5] 准备页面...');
@@ -355,7 +495,7 @@ async function main() {
         fs.mkdirSync(tempPagesDir, { recursive: true });
 
         // 复制并准备页面
-        function copyAndPreparePage(srcPageDir, destPageDir, relativePath) {
+        function copyAndPreparePage(srcPageDir, destPageDir, relativePath, uuidOverride, fromUuid) {
             if (!fs.existsSync(srcPageDir)) return;
 
             fs.mkdirSync(destPageDir, { recursive: true });
@@ -370,14 +510,22 @@ async function main() {
             // 读取并合并到 pageData
             const pageData = utils.readJsonFile(pageJsonPath);
 
+            /* 平台给了新 uuid（新建页）时，zip 里也要用平台 uuid，否则 import 还是找不到。 */
+            const retarget = typeof uuidOverride === 'string' && uuidOverride !== '' && uuidOverride !== fromUuid;
+            const swapId = (text) => {
+                if (retarget !== true || typeof fromUuid !== 'string' || fromUuid === '') return text;
+                return text.split(fromUuid).join(uuidOverride);
+            };
+            if (retarget === true) pageData.uuid = uuidOverride;
+
             if (fs.existsSync(htmlFile)) {
-                pageData.html = fs.readFileSync(htmlFile, 'utf-8');
+                pageData.html = swapId(fs.readFileSync(htmlFile, 'utf-8'));
             }
             if (fs.existsSync(cssFile)) {
-                pageData.css = fs.readFileSync(cssFile, 'utf-8');
+                pageData.css = swapId(fs.readFileSync(cssFile, 'utf-8'));
             }
             if (fs.existsSync(jsFile)) {
-                pageData.javascript = fs.readFileSync(jsFile, 'utf-8');
+                pageData.javascript = swapId(fs.readFileSync(jsFile, 'utf-8'));
             }
 
             // 写入合并后的 page.json
@@ -414,15 +562,22 @@ async function main() {
         if (fs.existsSync(targetPageJsonPath)) {
             // targetPath 直接是一个页面目录
 
-            // 复制到 tempPagesDir 下的页面名称子目录
-            const pageName = path.basename(targetPath);
-            const destPageDir = path.join(tempPagesDir, pageName);
-            copyAndPreparePage(targetPath, destPageDir, pageName);
+            /*
+                平台 page-import 只处理 zip 根层的页面目录。
+                实测（客户环境）：zip 里放「需求管理-试例/page.json + 需求管理-试例/测试2/page.json」
+                时，平台返回 {new:0, updated:1} —— 只更新了根层那条目录记录，嵌套的页面被忽略。
+                所以这里把单个页面平铺到根层，先保证平台能建出来；父目录怎么挂，
+                等确认平台的挂载参数再补（下面会打印父目录 uuid，方便对照）。
+            */
+            const pageDirName = path.basename(targetPath);
+            const destPageDir = path.join(tempPagesDir, pageDirName);
+            /* 平台新建过的话，pushUuid 与本地 uuid 不同，zip 里要换成平台的。 */
+            copyAndPreparePage(targetPath, destPageDir, pageDirName, pushUuid, localUuid);
 
-            // 如果是目录（dir: true），递归复制所有子页面
+            // 如果是目录（dir: true），递归复制所有子页面（同样平铺，平台只认根层）
             const targetPageData = utils.readJsonFile(targetPageJsonPath);
             if (targetPageData.dir === true) {
-                copyAllPages(targetPath, destPageDir, pageName);
+                copyAllPages(targetPath, tempPagesDir);
             }
         } else {
             // targetPath 是 pages 目录或普通目录，需要遍历
@@ -447,6 +602,15 @@ async function main() {
         }
         printDir(tempPagesDir);
 
+        /* 诊断用：单个页面推送时把父目录 uuid 也打出来，方便对照平台树。 */
+        if (targetUuid !== undefined && String(targetUuid) !== '') {
+            const parentJsonPath = path.join(path.dirname(targetPath), 'page.json');
+            if (fs.existsSync(parentJsonPath)) {
+                const parentData = utils.readJsonFile(parentJsonPath);
+                console.log('  父目录 uuid: ' + String((parentData && parentData.uuid) || '（无）'));
+            }
+        }
+
         // 步骤 4: 打包为 ZIP
         console.log('');
         console.log('[4/5] 打包页面...');
@@ -464,7 +628,7 @@ async function main() {
         console.log('');
         console.log('[5/5] 上传到服务器...');
 
-        const importUrl = `${SERVER_URL}/youyaboot-admin/magicalcoder/user/project/page-import?projectUuid=${PROJECT_UUID}&pageUuid=${targetUuid || ''}`;
+        const importUrl = `${SERVER_URL}/youyaboot-admin/magicalcoder/user/project/page-import?projectUuid=${PROJECT_UUID}&pageUuid=${pushUuid || ''}`;
 
         // 上传（会话失效时自动重新登录并重试一次）
         const uploadOnce = async () => {
@@ -518,6 +682,28 @@ async function main() {
 
         if (isUploadOk(result)) {
             console.log('✓ 上传成功');
+
+            /*
+                平台对 page-import 的返回有时是「code 0 但没真的落库」——
+                客户反馈过新建页面推上去以后平台上没有。这里推完再查一次页面树，
+                确认目标 uuid 真的在树里；不在就不写推送戳、以非 0 退出，
+                免得面板显示「已推送」而平台其实没有这一页。
+            */
+            const verifyUuid = pushUuid !== '' ? pushUuid : String(targetUuid ?? '');
+            if (verifyUuid !== '') {
+                const inTree = await pageExistsInTree(verifyUuid, cookieString);
+                if (inTree === false) {
+                    console.warn('⚠ 平台返回成功，但页面树里找不到这一页（uuid ' + verifyUuid + '）');
+                    console.warn('  平台返回: ' + JSON.stringify(result));
+                    console.warn('  这一页可能被平台跳过了 —— 可在平台「页面管理」里手动新建后，用「拉取这个页面」拉下来对齐。');
+                    process.exit(2);
+                }
+                console.log('✓ 页面树已确认');
+            }
+
+            /* 平台建页时 uuid 由平台生成，本地要跟着改，否则下次又对不上。 */
+            applyPlatformUuid(targetPath, localUuid, pushUuid, projectDir);
+
             /* 给面板留个戳：不管是谁跑的（AI、终端、面板），推完就记一行。 */
             utils.appendPushMark('pages', targetPath);
         } else {

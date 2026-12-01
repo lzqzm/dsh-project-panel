@@ -3753,3 +3753,159 @@ return 成「未改动」。现在只有字面完全相同才跳过；目标已�
 - `.ai-tmp/verify-url.mjs` 11 项断言全过：保存/写 .env/读标记/跑脚本五处规整，
   `ftp://` 与 `C:\Windows` 被拒，脏标记跑脚本后登录地址只有一段 `/youyaboot-admin/`。
 
+
+## 0.1.26：推送前 hook、手改 .env 确认、四件套校验、错误信息带下一步
+
+这一版按客户《平台插件改进建议》里的 P0-1 / P0-4 / P1-3 / P1-4 / P2-1 做。
+
+修复项：
+
+- **推送前钩子**：工程根放一个 `source-page-guard.js`（或 `source-guard.js`）就能在
+  所有推送脚本（`source-page-push.js` / `source-api-push.js` / `source-push.js`）
+  启动前先跑它。cwd = 工程根，环境变量与推送脚本一致，stdout/stderr 原样进控制台
+  并带 `[guard]` 前缀；非 0 退出直接中止，推送脚本根本不启动。超时读 `.env` 的
+  `GUARD_TIMEOUT_MS`（1000–600000，默认 60000），超时按失败处理。文件名固定，给 AI
+  自动生成 guard 用的就是这个名字。拉取类脚本不触发。
+- **手改 `.env` 不再被静默覆盖**：面板跑脚本前拿「`.env` 里的 SERVER_URL」和
+  「工程目录 `.project-source.json` 的 serverUrl」比一次，两边都写了但主机端口不一致
+  时会要求确认。树上的按钮直接问「覆盖 / 保留」；脚本页签卡片会显示两个地址，给
+  「覆盖 .env 并运行」「保留 .env 运行」两个按钮。保留时整个运行过程不写 `.env`。
+- **页面四件套校验**：`page.json` 存在、但同目录缺 `index.html` / `page.css` /
+  `page.js` 时报 `page-file-missing`（error，逐个文件报）。`dir: true` 的容器节点
+  本来就只有 `page.json`，跳过。
+- **登录错误带下一步**：`utils.login()` 原来把 HTTP 状态码和响应体一起塞进
+  `JSON.parse`，405 时只会得到一句「Unexpected token」之类。现在 curl 带
+  `-w "\\n%{http_code}"` 先拆状态码，再按 404 / 405 / 401 / 403 / 5xx 分类给下一步：
+  405 明确指向「SERVER_URL 带了路径」这个最常见原因（客户就是 `.env` 里写了
+  `.../youyaboot-admin/...`）；网络层失败单独给「请求没跑通」。
+- **文档**：README「工程目录结构」里「新建目录就生成四件套」那条改成实际情况
+  （文件夹只建目录，页面四件套目前要自己建或从平台导出）；新增「十一、错误码与
+  下一步」表，把面板会报的 12 类错误码和对应动作列清楚，原来的「十一、开发」顺延
+  为「十二」。
+
+行为变化：
+
+- 推送类脚本多了一次 guard 探测（`stat` 一次，没有 guard 时零开销）；有 guard 时
+  是同步等它跑完再决定是否启动推送。
+- 跑脚本传了 `projectPath` 且两边地址不一致时，第一次一定会收到
+  `needs-confirm`（以前是直接覆盖）。脚本页签之前点「仍要运行」会一直覆盖，现在
+  会弹两个按钮；树上的右键推送同理。
+- 发布包不跑 `prepack`（0.1.22 起 `publish-npm` 已去掉解包目录的 scripts），本次
+  没有改构建产物，`scaffold/vendor/deps.cjs` 与 `lib/client.editor.js` 都不变。
+
+兼容性：
+
+- 没有 guard、没有手改 `.env` 的工程，行为与 0.1.25 完全一致；新增的
+  `envAcknowledged` / `keepEnv` 参数都是可选的，老客户端不传照样能跑。
+- `page-file-missing` 是新的校验规则，老工程如果本来就没有 `page.css`，这次会开始
+  报错 —— 属于「一直缺失、现在才说」的情况，按提示补文件即可。
+
+验证：
+
+- `node --check`：`lib/index.js`、`lib/client.js`、`scaffold/utils.js` 全过；
+- `.ai-tmp/verify-026.mjs` 用伪造 ctx + 真 RPC 跑 23 项断言，全部通过：
+  guard 失败时 RPC 仍返回 runId 且 `guardFailed: true`、日志带 `[guard]` 与脚本输出、
+  推送脚本没启动、退出码非 0；guard 通过后推送脚本照常启动；没有 guard 时拉取脚本
+  不受影响且 `guard === ""`；手改 `.env` 收到 `needs-confirm` 且
+  `detail.envHandEdited === true`；`keepEnv` 跑完 `.env` 字节不变；确认覆盖后
+  `SERVER_URL` 变成工程地址；缺三个文件各报一条 `page-file-missing`；本地 405 服务
+  下登录错误带 `HTTP 405`、实际 URL 与 `SERVER_URL` 提示。
+
+## 0.1.27：新建页面直接生成四件套、平台层检查
+
+问题：
+
+- 客户报「新建页面后，面板只给了一个空文件夹」：面板的「新建文件夹」只做 `mkdir`，
+  页面需要的 `page.json` / `index.html` / `page.css` / `page.js` 得自己挨个建，
+  少了哪个都要等到推送时才报错。
+- 另一个是「本地已推、平台改过」只能靠人工比对：徽章只回答「本地有没有未推改动」，
+  平台侧改了什么完全看不见。
+
+改法：
+
+- 右键「🧩 新建页面（带四件套）」：插件生成一个 uuid，一次写四个文件 ——
+  `page.json`（uuid + name）、`index.html`（根节点带 `mc-page-id`）、
+  `page.css`（首行 `/*mc-page-id=...*/`）、`page.js`（第二行同 id +
+  `myMethod / myData / myWatch / myComputed` 骨架）。
+- uuid 是插件自己生成的，平台那边还没这一页：写进 `<工程>/.panel-pending-pages.json`，
+  树上徽章显示蓝色「◷ 待平台建页」，推之前会提醒。推送后再扫描时，账本里的推送时间
+  晚于建页时间就自动把标记清掉。
+- 新增 `scaffold/source-page-check.js`（`node source-page-check.js <pageUuid>`）：
+  登录 → 下载平台导出的页面包（`page-export`）→ 和本地 `index.html` / `page.css` /
+  `page.js` 比对，stdout 末行 JSON 给 `{uuid, exists, changed, files, localDir}`。
+  退出码 0 一致 / 2 不一致 / 3 平台没有这一页 / 1 失败。只读不写。
+- 右键菜单「🌐 检查平台（页面有没有被改过）」：host 对每个页面单元跑上面的脚本，
+  一次最多 40 个，结果落成紫色「⟳ 平台已改」徽章（悬停看是哪个文件不一致）。
+  只报不一致，不猜方向 —— 本地账本干净而不一致，就是平台改过。
+
+行为变化：
+
+- 新建页面目录会多四个文件；不想要就删。
+- `.panel-pending-pages.json` 是插件自己的账，别手改；平台建好页、推送一次后它自动清空。
+- 「检查平台」要登录 + 逐页下载，几十个页面会等几十秒；失败原因带脚本输出尾部
+  （比如登录 405 会直接说 SERVER_URL 别带路径）。
+
+兼容性：
+
+- 老工程不受影响：没有 `page.json` 的目录照旧只是文件夹，不会被当成页面单元。
+- 检查功能需要 `.env` 里有可用账号；没有就按老规矩报登录失败。
+- 面板内部调用 `source-page-check.js` 时可能用插件自带的副本，`utils.loadEnv`
+  现在支持传路径（脚本目录没有 .env 时退回进程工作目录），别的脚本调用方式不变。
+
+验证：
+
+- `node --check`：`lib/index.js`、`lib/client.js`、`scaffold/utils.js`、
+  `scaffold/source-page-check.js` 全过。
+- `.ai-tmp/verify-page.mjs`：伪造 ctx 建页面 → 16 项断言全过（uuid 32 位、四件套内容、
+  page.css/page.js 的 id、标记文件、platformPending 徽章标记、推完自动清标记）。
+- `.ai-tmp/verify-check.mjs`：页面单元 + 连不上的平台地址 → 8 项断言全过
+  （RPC 返回 `status: "error"`、错误带脚本输出尾部、不改本地文件、只查指定 rels）。
+
+补记（同版本，客户实测反馈）：
+
+- 首版把「还没检查过平台」写成了 `platformDiff === null ? null : ...`，
+  而徽章后面的判断是 `platform !== undefined` —— 从未点过「检查平台」时
+  platform 是 `null`，展开任何一个页面目录都会抛
+  `Cannot read properties of null (reading 'status')`，整片面板白屏（客户截图）。
+  已改成空值时落 `undefined`，并在 `renderPushBadge` 里同时判 `null`。
+- 顺带给面板加了渲染兜底（`PanelErrorBoundary`）：以后再有渲染异常只坏面板
+  这一段，显示原因 + 「重试」，会话和输入框不受影响，不再整片空白。
+
+- 新建页面后徽章要等手动「刷新推送状态」才变（客户实测）：`submitNew` 只刷了树，
+  没重扫推送状态。现在新建页面时先在 `pushMap` 里放一个临时节点（`platformPending: true`），
+  徽章立刻显示「◷ 待平台建页」，同时触发一次 `loadPushStatus` 把真实快照补上。
+
+补记（同版本，客户实测反馈 2）：
+
+- 「新建页面推送后平台没有」彻底查明：`page-import` **只处理 zip 根层的页面目录**，
+  嵌在下面的页面会被忽略；而且它只更新、不创建（客户日志 `{"new":0,"updated":1}`）。
+  现在推送单个页面时，先查页面树；平台没有这一页，就调平台自己的
+  `POST /youyaboot-admin/magical_lowcode/user/page/save`（body 带 `catalogUuid` = 父目录
+  的 uuid、`dir: false`、`name`）把页面建到正确父目录下，拿平台返回的新 uuid 再推内容。
+  zip 里的 `page.json`、`index.html / page.css / page.js` 的 `mc-page-id` 一并换成平台 uuid。
+- 推送成功后把本地 uuid 同步成平台 uuid（`page.json`、三件套里的 id、
+  `.panel-pending-pages.json` 的键），否则下次推送又拿旧 uuid 去平台查、永远对不上。
+- 工作区里的脚手架脚本以前「已存在就跳过」，升级插件后客户跑的仍是旧脚本
+  （页面推不上去的直接原因之一）。现在 `scaffoldCopy` 对 `source-*.js` 与 `utils.js`
+  按内容比对，不同就覆盖，结果里多一个 `updated` 字段，提示「更新了 N 个脚本」。
+  `AGENTS.md / project-rules.md / help.md / package.json` 仍不覆盖。
+- 右键菜单按位置收敛：工程目录（含 `.project-source.json` 或本工作区下的工程层）不给
+  「新建文件 / 新建文件夹」；`pages` 下第 1 层模块目录可以新建页面/文件夹；页面目录
+  （第 2 层及以下、或账本里的页面单元）不能再建；`databases/<库名>` 与 API 接口单元
+  也不再显示「新建文件夹」。判断依据是 `entry.path` 里 `/pages/`、`/databases/`、`/apis/`
+  之后的层数，不依赖当前浏览目录。
+- 服务器档案被删光后，连接配置区不再显示「选中的档案是 ，.env 里还是 …」这种半句话：
+  没有档案时改为「还没有服务器档案，.env 里还留着 X —— 新建档案后点『写入 .env』会覆盖它」。
+- 执行「拉取这个页面 / 这个目录」成功后，清掉该单元在「检查平台」结果里的记录，
+  紫色「⟳ 平台已改」角标会立刻消失（以前要等下一次检查）。
+- `source-page-check.js` 是内部脚本（要带 uuid 与本地目录两个参数），已在 `RUN_CATALOG`
+  登记为 `hidden: true`：不再出现在「脚本」页签，也不再显示黄色「未登记」。
+
+验证（同版本补记）：
+
+- `node --check`：`lib/index.js`、`lib/client.js`、`scaffold/source-page-push.js` 全过；
+  ModuleLoader 桩加载 `lib/client.js` → LOAD OK。
+- 端到端：本地起一个模拟平台（`page-tree` / `page/save` / `page-import`），造
+  `pages/需求管理-试例/测试2` 的工程目录，真跑 `source-page-push.js` → 12 项全过：
+  先建页、`catalogUuid` 是父目录、`dir: false`、import 用平台 uuid、页面树确认、
+  本地 `page.json` 与 `index.html` 的 id 换新、待建标记键迁移、临时目录清理。

@@ -65,9 +65,14 @@ function unwrapEnvValue(text) {
 
 /**
  * 加载 .env 文件（强制覆盖系统环境变量）
+ *
+ * 默认读**脚本所在目录**的 .env —— 平时脚本就铺在工程根，所以 = 工程根的 .env。
+ * 但面板内部调用某些脚本时用的是插件自带的副本（工作区还没铺脚手架），那时
+ * __dirname 是插件的 scaffold/ 目录，读不到用户工程的 .env，所以允许传路径。
+ * 调用方（source-page-check.js）会按「脚本目录没有就退回进程工作目录」判断。
  */
-function loadEnv() {
-    const envFile = path.join(__dirname, '.env');
+function loadEnv(file) {
+    const envFile = file === undefined ? path.join(__dirname, '.env') : file;
     if (fs.existsSync(envFile)) {
         // 去掉 BOM：用记事本「另存为 UTF-8」会在文件开头写上 EF BB BF，
         // 不剥掉的话第一个键会变成 "\uFEFFSERVER_URL"，永远匹配不上（表现和 CRLF 那个坑一样）。
@@ -434,6 +439,46 @@ function isLoginOk(data) {
  *
  * 后台管理登录失败会接着试业务账号登录（见 loginCandidates 的注释）。
  */
+/**
+ * curl 用 `-w "\n%{http_code}"` 把状态码接在 body 后面，这里拆回两段。
+ *
+ * 没有状态码（网络断、curl 自己失败）时返回空串，调用方按「地址/网络」类错误处理；
+ * 只有确实是三位数字才当 HTTP 状态码，避免把 body 里恰好以数字结尾的内容误判。
+ */
+function splitHttpStatus(text) {
+    const at = text.lastIndexOf('\n');
+    if (at < 0) return { status: '', body: text };
+    const tail = text.slice(at + 1).trim();
+    if (/^\d{3}$/.test(tail) === false) return { status: '', body: text };
+    return { status: tail, body: text.slice(0, at) };
+}
+
+/**
+ * 把登录失败翻译成「下一步该改什么」。
+ *
+ * 客户现场最常卡在 405/404：`.project-source.json` 里的 serverUrl 带了
+ * `/youyaboot-admin/...`，脚本又拼一层前缀，登录地址变成两段路径。只看
+ * `Request failed with status code 405` 根本猜不到这一点，所以这里按状态码分类，
+ * 并把实际请求的完整 URL 打出来（URL 里只有路径，没有账号密码）。
+ */
+function loginFailureText(status, body, url) {
+    const code = Number(status);
+    if (code === 404) {
+        return 'HTTP 404：登录接口不存在（' + url + '）—— 检查 SERVER_URL 是否只填了 http://主机:端口，别带路径';
+    }
+    if (code === 405) {
+        return 'HTTP 405：服务端不接受这个登录方式（' + url + '）—— 多半是 SERVER_URL 带了路径、或账号该用设计器/后台另一套';
+    }
+    if (code === 401 || code === 403) {
+        return 'HTTP ' + code + '：账号或权限不对（' + url + '）—— 检查 .env 的 USERNAME/PASSWORD 或 ADMIN_USERNAME/ADMIN_PASSWORD';
+    }
+    if (code >= 500) {
+        return 'HTTP ' + code + '：服务端错误（' + url + '）—— 稍后重试，或让管理员看服务日志';
+    }
+    const text = String(body).trim().slice(0, 200);
+    return 'HTTP ' + status + '：登录没有返回预期内容（' + url + '）：' + (text === '' ? '（空响应）' : text);
+}
+
 function login(serverUrl, username, password, projectDir) {
     const cookiesFile = path.join(projectDir, '.cookies');
     const candidates = loginCandidates(serverUrl);
@@ -446,7 +491,7 @@ function login(serverUrl, username, password, projectDir) {
         try {
             // 密码不拼进命令行，body 从 stdin 递进去：既躲开 Windows cmd.exe 的引号转义地狱，
             // 也不让密码出现在进程列表里。
-            const cmd = `curl -s -c "${cookiesFile}" -X POST "${cfg.url}" -H "Content-Type: application/json" --data-binary @-`;
+            const cmd = `curl -s -c "${cookiesFile}" -X POST "${cfg.url}" -H "Content-Type: application/json" -w "\\n%{http_code}" --data-binary @-`;
             /*
                 必须带 timeout：服务器挂住时 curl 会一直等，脚本看起来就是「卡在那不动」，
                 面板那头只能等用户手动杀掉。20 秒足够一次登录往返。
@@ -459,9 +504,10 @@ function login(serverUrl, username, password, projectDir) {
                 再试一次，最后把「登录失败」的锅扣在密码上。响应不是 JSON（登录页 HTML、
                 网关错误页）也算失败，把原文截断后带进报错里。
             */
+            const grabbed = splitHttpStatus(String(response));
             let data = null;
             try {
-                data = JSON.parse(String(response).trim());
+                data = JSON.parse(grabbed.body.trim());
             } catch {
                 data = null;
             }
@@ -469,9 +515,14 @@ function login(serverUrl, username, password, projectDir) {
                 return cookiesFile;
             }
             const desc = data !== null && typeof data === 'object' && typeof data.desc === 'string' ? data.desc : '';
-            lastError = `登录失败${desc === '' ? '' : '（' + desc + '）'}: ${String(response).slice(0, 300)}`;
+            lastError = `登录失败${desc === '' ? '' : '（' + desc + '）'}: ${loginFailureText(grabbed.status, grabbed.body, cfg.url)}`;
         } catch (error) {
-            lastError = `登录失败: ${error.message}`;
+            const message = error !== null && typeof error === 'object' && typeof error.message === 'string' ? error.message : String(error);
+            const out = error !== null && typeof error === 'object' && typeof error.stdout === 'string' ? error.stdout : '';
+            const grabbed = splitHttpStatus(out);
+            lastError = grabbed.status === ''
+                ? `登录失败: 请求没跑通 —— ${message.slice(0, 200)}`
+                : `登录失败: ${loginFailureText(grabbed.status, grabbed.body, cfg.url)}`;
         }
     }
 

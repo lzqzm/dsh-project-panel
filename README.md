@@ -128,9 +128,11 @@ dsh plugin --profile web add D:\path\to\dsh-project-panel
 
 | 菜单项             | 作用                                     |
 | --------------- | -------------------------------------- |
-| 📄 新建文件 / 📁 新建文件夹    | 在当前位置新建（新建页面类目录会自动带模板）                 |
+| 📄 新建文件 / 📁 新建文件夹    | 在当前位置新建（文件夹只建目录；页面用下面的「🧩 新建页面」） |
+| 🧩 新建页面（带四件套） | 建一个页面目录，同时生成 `page.json` / `index.html` / `page.css` / `page.js`，并把 uuid 记进 `.panel-pending-pages.json`（平台建好这一页之前显示蓝色「◷ 待平台建页」） |
 | 🔗 引用              | 把该文件的 `@` 引用插进输入框                      |
 | 🔍 推送前校验           | 对这一片跑静态校验，结果落到「校验」页签                   |
+| 🌐 检查平台（页面有没有被改过） | 逐页下载平台版本与本地比对，不一致的显示紫色「⟳ 平台已改」（手动触发，一页一次登录 + 下载） |
 | ✏ 重命名 / 📦 移动到… / 🗑 删除 | 常规文件操作（只动磁盘，不改 `page.json` / `meta.json`） |
 | 🏷 修改备注 | **只在工作区根那层的项目目录上出现**，代替「重命名」（见下） |
 | ⬆️ 推送这个页面 / ⬇️ 拉取这个页面 | 只跑这一个单元                                |
@@ -335,7 +337,28 @@ dsh plugin --profile web add D:\path\to\dsh-project-panel
 
 ---
 
-## 十一、开发
+## 十一、错误码与下一步
+
+面板与 RPC 的报错都带一个 `code`，按它找下一步：
+
+| code | 什么时候出现 | 下一步 |
+| --- | --- | --- |
+| `bad-server-url` | 服务器地址不是 http/https，或带路径解析不出主机 | 只填 `http://主机:端口`；带路径的地址面板会自动砍到 origin |
+| `needs-confirm` | 要连外网，或 `.env` 的 `SERVER_URL` 与面板配置不一致（可能被手改） | 按提示确认；选「保留 .env 运行」就用手改的值跑，不覆盖 |
+| `path-outside-workspace` | 路径（含软链接解析后）不在工作区内 | 换到工作区里的路径 |
+| `sensitive-file` | 试图在面板里直接打开 `.env` | `.env` 是明文凭据，面板不打开；需要时看文件或重新「写入 .env」 |
+| `too-large` | 请求体超过 8MB | 分批读 / 写 |
+| `already-exists` | 改名或移动的目标已存在 | 换个名字，或先删目标 |
+| `script-not-allowed` | 脚本名不是 `source-*.js`，或不在工作区根下 | 只跑 `source-xxx.js`，且直接放在工作区根 |
+| `page-id-mismatch` | `page.json` 的 uuid 与 `index.html` / `page.js` 里的 `mc-page-id` 不一致 | 三处改成同一个 uuid |
+| `page-file-missing` | 页面目录缺 `index.html` / `page.css` / `page.js` | 补齐四件套 |
+| `uuid-missing` | `page.json` 没有 uuid | 从平台导出该页面，或按平台分配的 uuid 补上 |
+| `json-invalid` | 页面 / 接口 json 不是合法 JSON | 看「校验」页签指出的行 |
+| `no-npm` | 机器上没有 npm，又需要装脚手架依赖 | 新版已自带依赖包，重装插件即可；旧版先装 npm 再点「装依赖」 |
+
+---
+
+## 十二、开发
 
 ```
 dsh-project-panel/
