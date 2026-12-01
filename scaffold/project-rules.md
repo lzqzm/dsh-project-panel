@@ -124,6 +124,78 @@ var value = this.form.字段名;
 
 ---
 
+## 命名规范（数据层）
+
+表名、字段名一旦被 API 的 SQL 与页面引用，改名要全链路一起改；命名不统一时**先按既有表来**，不要为「规范」去改线上字段。
+
+| 对象 | 规则 | 例子 |
+|---|---|---|
+| 表 | 小写下划线、业务单数；同类业务可保留领域前缀 | `work_order`、`puc_oa_staff` |
+| 主键 | 按目标表的 `pkType`：`IDENTITY` 用自增整型（`bigint`），`UUID` 用 32 位字符串（`varchar(32)`）。**新建表默认 `IDENTITY`**，已有表照抄它，不要混用 | `id` |
+| 外键 | `{主表单数}_id`，与主表主键同类型 | `customer_id`、`workshop_id` |
+| 布尔 | `is_xxx`，`tinyint(1)`，0/1 | `is_deleted`、`is_enabled` |
+| 金额 | `decimal(18,2)`，不要 `float` / `double` | `amount`、`unit_price` |
+| 时间 | `*_time` / `*_at`，`datetime` | `create_time`、`finish_at` |
+| 快照 | 存历史副本用 `*_snapshot` | `customer_snapshot` |
+| 普通索引 | `idx_{字段}`；联合索引 `idx_{表}_{字段1}_{字段2}` | `idx_work_order_status` |
+| 唯一索引 | `uk_{字段}` | `uk_staff_code` |
+
+**主键类型跟着目标表的 `pkType` 走**：`IDENTITY` = 自增整型，`UUID` = 32 位字符串；新建表默认 `IDENTITY`，页面表单里主键一律 `disabled`（由平台维护）。同一张表不要一半整型一半字符串。
+
+---
+
+## 建表规范
+
+### 标准字段
+
+新建业务表默认带这 5 个字段，与平台既有表保持一致：
+
+```sql
+id          bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
+create_by   varchar(64)  DEFAULT NULL COMMENT '创建人',
+update_by   varchar(64)  DEFAULT NULL COMMENT '最后修改人',
+create_time datetime     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+update_time datetime     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
+PRIMARY KEY (id)
+```
+
+> 主键是 `UUID`（`pkType: "UUID"`）的表，`id` 改成 `varchar(32) NOT NULL`，值由平台生成，不要写 `AUTO_INCREMENT`。
+
+### 几条硬要求
+
+1. **默认物理删除**（DELETE 真删）。既有表如果已经有 `is_deleted` / `deleted` 这类字段，就按它的约定来，不要另加一套。
+2. **每个字段都要写注释**，注释里写清取值（枚举列把取值列全）。
+3. **字符集 `utf8mb4`**，否则 emoji / 生僻字写不进去。
+4. **表必须有主键**，没主键的表平台生成代码、导出、分页全都不正常。
+5. **枚举用 `varchar` + 注释列取值**，不要用裸数字，AI 与人都读不懂。注意 `is_` 开头的字段**不一定是布尔**（有的工程里 `is_status` 是字符串枚举）——新建布尔字段才用 `is_xxx tinyint(1)`，引用既有字段前先看它的 `javaType` 与注释。
+6. 多租户表加 `company_id`，与平台租户字段同名（`bigint`）。
+7. 主键类型与 `pkType` 一致：`IDENTITY` → `bigint` 自增；`UUID` → `varchar(32)`，由平台生成。
+
+### 建表后自检
+
+- [ ] 表已保存并生效（没保存的表，平台数据仓里看不到）
+- [ ] 有主键、有 `id`
+- [ ] 库 / 表 / 字段字符集是 `utf8mb4`
+- [ ] 字段注释齐全（尤其枚举、状态、类型）
+- [ ] 金额是 `decimal`，不是 `float`
+- [ ] 布尔是 `tinyint(1)`，字段名 `is_`
+- [ ] 外键与主表主键类型一致（`bigint` 对 `bigint`，`int` 对 `int`）
+- [ ] 需要唯一约束的字段建了 `uk_` 索引
+- [ ] 索引覆盖列表页的过滤与排序字段
+- [ ] 本地 `databases/<库名>/<表名>.json` 已重新拉取（与线上一致）
+
+---
+
+## 引用主数据（避免编造）
+
+写业务表、页面前，先确认要引用的主数据（人员、部门、客户、车间、设备……）在本地 `databases/` 里有没有登记：
+
+1. 有 → 按它的主键类型与字段名引用，**不要自己另起一套**。
+2. 没有 → 在 SQL / 页面里写 `【待确认：<要什么>】` 占位，不要编一个看起来合理的 id 或表名。
+3. 人员类字段如果对方库里按工号（`staff_code`）关联，就存工号字符串，不要再建 `staff_id`；反过来也一样，**以既有表为准**。
+
+---
+
 ## API 层规范
 
 > 📚 **完整 API 内置函数文档**：平台侧 `magicalcoder/apis/API-FUNCTIONS.md`，**不在本地工作区内**，无法直接读取。需要确认内置函数用法时，以本工程 `apis/` 下已落地的 `script.js` 为准，不要凭记忆编造函数名。
@@ -175,6 +247,43 @@ apis/
 | `method` | HTTP 请求方法 | `POST`、`GET` |
 | `name` | API 名称 | `查收`、`user-list` |
 | `datasource` | 数据源类型 | `mysql`、`api` |
+
+### API 目录与命名
+
+平台按目录组织接口，AI 新建接口时要按这个层级来：
+
+```
+apis/
+├── <模块>/              # 一级：业务模块，中文全名，如「客户管理」
+│   ├── <页面>/          # 二级：页面或功能组，中文全名，如「客户列表」
+│   │   ├── <接口名>/    # 三级：一个接口一个目录（里面 meta.json + script.js）
+```
+
+- **一个目录只放一个接口**，不要把一个页面的 5 个接口塞进同一个目录。
+- 目录名用**业务语言**（中文全名），不要用 `api1` / `test` / `tmp`。
+- 接口路径由平台按目录生成，**改了目录名，URL 会跟着变**——页面里所有调用地址、菜单配置要一起改。
+- 新建接口的流程：先在平台「API 管理」里建目录与接口 → 本地 `source-api-pull.js` 拉下来 → 改 `script.js` → 推送 → 平台里点「保存并生效」。
+- 不确定接口在哪时，先 `grep` 本地 `apis/` 的 `meta.json`（`path` / `method` / `fullPath`），**不要凭记忆编路径**。
+
+### 接口头注释（script.js 顶部）
+
+每个 `script.js` 顶部写清这 9 项，半年后接手的人（和 AI）全靠它：
+
+```js
+/**
+ * 作用：       客户列表分页查询
+ * 数据来源：   puc_crm_customer（主表）+ puc_crm_contact（联系人）
+ * 目标表：     只读
+ * 入参：       keyword 客户名模糊；page/size 分页
+ * 返回：       { code, data: { list, total }, desc }
+ * 错误码：     400 参数缺 page；500 查询失败
+ * 已知限制：   一次最多 200 条，不支持按标签过滤
+ * 负责人：     <姓名>
+ * 变更记录：   2026-10-01 新建 / 2026-10-20 加 keyword 过滤
+ */
+```
+
+---
 
 ### API 调用规范
 
@@ -336,6 +445,37 @@ var myMethod = {
 
 ---
 
+## 页面跳转与事件
+
+### 跳转
+
+- 取地址参数：`MC.url_param('taskId')`（返回字符串）；改参数：`MC.url_set({id: 1})`。
+- 打开新页签：`parent.MC.adminManager().tab.openNewTabByIframe({ title: '客户详情', href: '/youyaboot-admin/magicalcoder/editor/publish.html?pid=<项目uuid>&id=<页面uuid>' })` —— 注意参数名是 **`href`**，不是 `url`。
+- 弹窗里的 iframe：平台组件 `mc-dialog-iframe`，传参走 `mck1`（参数名）/ `mcc1`（是否编码）/ `mcv1`（参数值）。
+- 跨 iframe 取值用 `parent.MC.vdata.xxx` / `parent.MC.vue`，只在同源页签内有效。
+- **不要手拼平台地址**：页面地址由平台发布时生成，拼错就是 404。要跳别的页面，先在平台里点开那一页，把地址栏的 `id=` 抄过来。
+
+### 事件
+
+- 事件绑定统一写成 `@click="myEvent($event, scope)"`，`myEvent` 在 `myMethod` 里定义。
+- 事件编辑器生成的是 `p0`、`p1`…… 与 `scope` 参数，**参数个数和顺序必须与入参一一对应，`scope` 永远放最后**；少传一个后面全错位。
+- 直接在 `@click` 里写表达式（`@click="count++"`）时不要再开事件编辑器，否则会套一层生成函数。
+- 取值：`MC.vdata.字段`（响应式数据）、`MC.vue`（Vue 实例）、`MC.ref('x')`（组件引用）、`scope.vue.方法()`（当前行组件）。
+- 给数组 / 对象改值时用 `this.$set(数组, 下标, 值)`，直接赋值 `arr[i] = x` 视图不刷新。
+
+---
+
+## 属性与样式红线
+
+1. **属性里不能出现双引号**（`name="a"b"`）——页面直接白屏。字符串一律用单引号：`title="'客户'"`。
+2. **Exp 属性按类型写**：数字写 `1`、字符串写 `'1'`、表达式写 `a + b`、函数写 `function(){}`；类型写错不报错但值不对。
+3. **样式编辑器会把关键字合并**：`to right` 会被拼成 `toright`。遇到不生效，打开源码看，必要时在关键字前换行。
+4. **改完页面要重新进设计器预览**，旧预览不会自动刷新；导出源码时要自己引入依赖（平台上自动注入的 Vue / Element / axios 不会跟着导出）。
+5. **页面根 div 上的 `mc-page-id`、`before-create` / `created` / `before-mount` / `mounted` 属性不能删**，删了平台生命周期就断了。
+6. `page.js` 的「系统区」（`vueData` / `vueComputed` / `vueWatch` / `vueMethod` / `vueMounted` 以及合并逻辑）由平台维护，**只改用户区**（`myMethod` / `myData` / `myWatch` / `myComputed`）。
+
+---
+
 ## 页面生命周期
 
 1. **加载**：系统读取 page.json 获取页面配置
@@ -481,6 +621,59 @@ var myMethod = {
 > 📚 **完整的组件使用指南**：平台侧 `magicalcoder/pages/COMPONENTS-GUIDE.md`，**不在本地工作区内**。需要组件用法时，以本工程 `pages/` 下真实页面里的既有用法为准。
 
 低代码平台提供了丰富的内置组件库，封装自平台侧 `magicalcoder/pages/magicalcoder-ui/components` 目录下的 Vue 组件。这些组件在页面里开箱即用、无需额外安装，但**本地工作区不含其源码**。
+
+### 三类组件（最容易踩的坑）
+
+| 类别 | 前缀 / 来源 | 能不能用平台数据源（`mc-query-url` 那套） |
+|---|---|---|
+| 平台官方组件 | `mc-` 开头，如 `mc-new-vxe-table` | **能**，`mc-query-url` / `mc-save-url` / `mc-export-url` 都生效 |
+| Element 组件 | `el-` 开头，如 `el-table`、`el-select` | **不能**，绑了数据源也不显示；只能喂本地数组，自己用 `axios` 拉 |
+| 图表 | `echarts` | 能，`series` 按平台约定传 |
+
+### 表格组件 `mc-new-vxe-table` 常用属性
+
+| 属性 | 作用 |
+|---|---|
+| `:data.sync` | 表格数据（双向同步） |
+| `mc-query-url` | 查询接口地址（配 `mc-query-method`） |
+| `mc-save-url` / `mc-update-url` / `mc-delete-url` | 新增 / 修改 / 删除接口 |
+| `mc-export-url` | 导出接口（后端返回文件流） |
+| `mc-page-size` | 每页条数 |
+| `mc-open-pane` | 打开编辑面板的方式 |
+| `mc-show-checkbox` | 是否显示勾选框 |
+| `mc-init-query-data` | 初始查询条件 |
+
+四条规则：图表 `series` 一次只传一个 item；多选下拉的字段按**数组**处理；父子表必须配外键（父表 `id` ↔ 子表 `{父}_id`）；树组件的父字段填**字段名**（如 `parentId`），不是值。
+
+---
+
+## 权限与角色
+
+平台里跟「当前用户」有关的数据有三处，用途不同：
+
+| 来源 | 存什么 | 用在哪 |
+|---|---|---|
+| 登录接口返回（`loginUserInfo`） | 账号、名字、公司、部门、车间、等级、工号 | 数据范围过滤、按身份显示、工号校验 |
+| 管理后台账号（`mc-admin-user`） | `username`、`currentRole`、功能权限 KEY | 按钮 / 菜单 / 接口权限判断 |
+| 页面里的 `MC` | `MC.auth(...)`、`MC.vdata`、`MC.vue`、`MC.url(...)` | 直接取当前用户与权限 |
+
+```html
+<!-- 平台里的真实写法：超管（global）或配了对应按钮 KEY 才可点 -->
+<el-button @click="scope.vue.insertData" :disabled="!MC.auth(['global']) && !!MC.auth(['gab3'])">新增</el-button>
+```
+
+- `MC.auth(['global'])` 判断超管 / 全局权限；具体按钮 KEY（`gab3`、`gab14` 这种）由平台「权限管理」生成。
+- **不要自己编 KEY 名**：先在平台里建好权限、配到按钮 / 菜单上，再照着生成的 KEY 写。
+- 传数组表示「任一命中即可」；父级目录 / 页面的授权由平台按层级继承，前端不要再自己拼一套前缀判断。
+- 判断写在 `:disabled` 上，不做 `v-if` —— 见下面第 1 条。
+
+几条经验：
+
+1. **优先让按钮置灰（`disabled`）而不是直接隐藏**——隐藏了用户不知道有这功能，也不好排查权限配错。
+2. **开发者账号 / 超管测不出权限问题**：它默认放行，一定要用普通业务账号测。
+3. **改完权限要重新登录**，权限缓存不会热更新。
+4. 接口侧也要判：前端隐藏只是体验，`script.js` 里该拒的还要拒。
+5. 401（未登录）清缓存跳登录页；403（无权限）只提示、不要把人踢出去。
 
 ---
 
@@ -718,6 +911,38 @@ height="600"                     <!-- 表格高度 -->
 ---
 
 ## Script.js 脚本规范
+
+### 运行环境与语法
+
+`script.js` 跑在平台服务端的脚本引擎里，**不是 Node**：没有 `require` / `import`，也没有 `process`。要用 Java 类得先 `importPackage`，内置对象由平台注入（`db`、`table`、`api`、`http`、`date`、`JSON`、`MC` 等）。
+
+- 引入 Java 包：`importPackage(Packages.java.lang)`；之后 `new java.util.ArrayList()` 可用。
+- **JS 数字传到 Java 会变成浮点**：`2` 可能变成 `2.0`，需要整数时写 `java.lang.Integer.valueOf(2)`。
+- Java 的 `List` 用 `.size()` / `.get(i)`，不是数组的 `.length`。
+- **不要给内置对象重新赋值**（`db = {...}`、`table = {...}`），后面的脚本会全挂。
+
+> 以上是平台脚本环境的通用约定；与本工程 `apis/` 下既有 `script.js` 的写法冲突时，**以既有脚本为准**，并在测试接口里先验一遍。
+
+### SQL 写法与注入红线
+
+```javascript
+// 库名用平台映射取，不要手写死
+let mesDb = MC.catalogMapping("mes", "").catalog
+
+// ✅ 参数用 #{}：预编译，值会被转义
+db.find("select * from " + mesDb + ".t_customer where id = #{id} and name like concat('%', #{keyword}, '%')", {id: 1, keyword: keyword})
+
+// ⚠️ ${} 是原样拼接：只允许拼你自己写的固定片段（库名、列名、order by 白名单）
+db.find("select * from " + mesDb + ".t_customer order by ${orderColumn} desc", {})
+
+// ❌ 绝对禁止：用户输入进 ${}
+db.find("select * from t_customer where name = '${name}'", {})
+```
+
+- 条件分支在 JS 里拼 SQL 片段时，**值仍然只走 `#{}`**，不要为了省事把值拼进字符串。
+- 分页用平台封装 `db.pager(sql, params, page, size)` + `Pager.build(...)`。
+- 插入 / 更新用 `db.insert` / `db.update`，单条查询用 `db.findOne`，计数用 `db.count`；删除走平台 CRUD 接口或 `db.update`，**不要臆造 `db.delete`**（本平台脚本里没有这个函数）。
+- 导出 Excel 用 `MC.exportXlsx(文件名, 表头数组, 数据数组)`，读取用 `MC.readXlsx(...)`；前端接收导出接口时要 `responseType: 'blob'`，否则文件打不开。
 
 ### 日志输出规范
 

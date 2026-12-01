@@ -3933,3 +3933,46 @@ return 成「未改动」。现在只有字面完全相同才跳过；目标已�
   所以「推完不用等重扫」其实一直没生效；这次一并改成 `node.dir`。
 
 验证：`node --check lib/client.js`、`lib/index.js` 通过；ModuleLoader 桩加载 `lib/client.js` → LOAD OK。
+
+## 0.1.29：把行业规范并进脚手架
+
+客户那边维护了一份《低代码平台使用说明》，里面不少条款比我们的 `project-rules.md` 细。这次把
+能落地的部分并进来，但**一条都没照抄**——照抄会教错 API，见下面「不照抄的地方」。
+
+- `scaffold/project-rules.md`（857 → 1082 行）新增 / 重写六节：
+  - 「命名规范（数据层）」：表 / 主键 / 外键 / 布尔 / 金额 / 时间 / 快照 / 索引的命名表。
+  - 「建表规范」：标准 5 字段 + 主键按 `pkType`（IDENTITY / UUID）+ 7 条硬要求 + 建表自检 10 项。
+  - 「引用主数据（避免编造）」：有登记按登记，没有就写【待确认】。
+  - 「页面跳转与事件」：`MC.url_param` / `MC.url_set` / `openNewTabByIframe({title, href})` /
+    `mc-dialog-iframe` / `parent.MC.vdata`；事件签名与 `$set`。
+  - 「属性与样式红线」6 条。
+  - 「权限与角色」：真实写法 `<el-button :disabled="!MC.auth(['global']) && !!MC.auth(['gab3'])">`。
+  - 另外扩充「内置组件库」（三类组件 + `mc-new-vxe-table` 属性表 + 四条规则）和
+    「Script.js 脚本规范」（运行环境与语法坑、SQL 注入红线、`db.*` / `Pager` / Excel）。
+- `scaffold/AGENTS.md`、`scaffold/AGENTS.global.md`：加「开发流程（7 步）」「权限」
+  「页面与组件红线」三段速查。
+- `lib/index.js` `scaffoldCopy`：`AGENTS.md` / `project-rules.md` 现在随插件更新
+  （内容不同才覆盖）；`project-rules.md` 覆盖前把旧内容另存 `project-rules.local.md`
+  （只在备份不存在时写），用户自己的改动不会丢。`help.md` / `package.json` 仍不覆盖。
+- `lib/client.js`：铺脚手架提示「更新了 N 个插件自带的文件」，确认框说明「旧规范另存 .local」。
+
+不照抄的地方（都在真实工程里核对过）：
+
+| 外部文档写法 | 真实平台 | 证据 |
+|---|---|---|
+| `MC.auth(keys, true)`，五级编码 `dele/s/so/som/som1` | `MC.auth(['global'])` / `MC.auth(['gab3'])`，KEY 由「权限管理」生成 | `pages/入库单生成/page.js` 等真实页面 |
+| `MC.url('id')` / `MC.wrapUrl('/x')` | `MC.url_param('id')`（`url_set` 存在，`wrapUrl` 0 命中） | 全工程 grep |
+| `openNewTabByIframe({ title, url })` | `{ title, href }` | `pages/追溯管理/入站/page.js` |
+| `db.delete` | 没有这个函数（用 CRUD 接口或 `db.update`） | `script.js` 全工程 grep |
+| 「主键一律 bigint，禁止 UUID」 | 真实表是 `pkType: "IDENTITY"` + `javaType: "Integer"`；UUID 表也存在 | `databases/demand/demand.json` |
+| 「`is_` 开头就是布尔」 | `is_status` 是 String 枚举 | `databases/*/*.json` |
+
+验证：`node --check lib/index.js`、`lib/client.js` 通过；`.ai-tmp/verify-scaffold2.mjs` 9 项
+ALL PASS（两个规范文件被更新、`keep.txt` 不动、内容是模板、`.local` 备份生成、二次铺设不重复、
+备份不被覆盖）。
+
+顺带修的一个死路：面板「移除」全局开发规范时，host 对「跟模板对不上」的文件默认不动（怕删掉
+用户自己写的），而前端调移除**从来没带过 `force`** —— 插件升级换过模板后，状态栏明明写着
+「模板已更新」，用户照提示点「移除」却永远只回一句「没有动它」。现在前端遇到 `modified` 会先
+弹确认（说明可能是模板变了、也可能是自己改过、移除前会备份），确认后带 `force` 再调一次，
+host 先 `copyFile` 备份成 `AGENTS.md.bak-<时间戳>` 再删，成功提示里带备份路径。
