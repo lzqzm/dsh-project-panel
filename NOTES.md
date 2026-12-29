@@ -3990,3 +3990,24 @@ host 先 `copyFile` 备份成 `AGENTS.md.bak-<时间戳>` 再删，成功提示�
   现在按用户预期**把输出面板关掉**，轮询随之停。
 - 子进程还在跑时清空，host 侧继续跑完，结果进账本；再执行时面板重新出现。
 
+## 0.1.31：API 推送改用设计器会话
+
+用户反馈：`.env` 配了能登录的 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 时，面板里推 API
+（`node source-api-push.js <apiId>`，推目录或单个都复现）登录、打包都成功，上传阶段报
+`✗ 上传失败: 导入失败: 业务异常[-2]登录已超时，请重新登录`。其实登录没过期：脚本按
+`utils.loginCandidates()` 的顺序先试后台管理登录，拿到 manager 会话就停下去上传；
+而 `api-import` 只认设计器（server）会话，平台把 manager 会话当未登录处理。
+旁边的 `source-page-push.js` 早就注释说明 `page-import` 不认后台会话，并固定走 server 登录。
+
+- `scaffold/source-api-push.js`：登录候选只保留 `mode === 'server'` 的设计器会话；
+  不改 `utils.loginCandidates()` 的全局顺序（拉取等脚本还要用后台管理会话）。
+- 没有设计器账号或设计器登录失败时，提示写明「API 推送只认设计器会话，请在 .env 里填
+  设计器账号 USERNAME / PASSWORD；ADMIN_* 是后台管理账号，不能用来导入 API」。
+- `scaffold/help.md`：登录说明补充 API 推送也是例外，固定用设计器账号。
+- 本地用模拟平台回归（manager 会话调 api-import 回 `业务异常[-2]登录已超时，请重新登录`，
+  server 会话成功）：改前「后台+设计器账号」场景复现原报错；改后 4/4 通过 —— 配了后台账号
+  时 API 推送成功、只有设计器账号时成功、只有后台账号时不再报登录已超时而是提示补设计器账号、
+  页面推送不受影响。真实平台待用户在测试服务器上验收。
+- 同一版顺带带上 2026-12-28 的改动：把 `RUN_CATALOG` 里「推送整个项目」「推送全部 API」
+  「推送全部页面」三张整片推送卡的 `hidden: true` 去掉，重新显示在「脚本」页签。
+  发到 npm / GitHub 的 0.1.30 还藏着这三张卡，所以用户装的版本看不到，本地工作区能看到。

@@ -142,10 +142,15 @@ async function main() {
         console.log('[1/5] 登录...');
         // 密码不拼进命令行：那样会出现在进程列表里，而且密码含 " 或 $ 时还会把命令拼坏。
         // 改成 --data-binary @- 从 stdin 喂 JSON body。
-        // 后台管理登录优先（多数业务接口认它的会话），那对凭据不对时接着试业务账号登录。
-        const candidates = utils.loginCandidates(SERVER_URL);
+        /*
+            api-import 只认设计器（server）会话：拿后台管理（manager）会话去上传，
+            平台会稳定返回「业务异常[-2]登录已超时，请重新登录」—— 实际是会话类型不对。
+            所以这里只取 loginCandidates 里的 server 候选；不改它的全局顺序，
+            其它脚本（拉取等）还要用后台会话。
+        */
+        const candidates = utils.loginCandidates(SERVER_URL).filter(c => c.mode === 'server');
         if (candidates.length === 0) {
-            console.error('✗ 登录失败: .env 里没有可用的登录账号 —— 请填 USERNAME / PASSWORD（或用 ADMIN_USERNAME / ADMIN_PASSWORD）');
+            console.error('✗ 登录失败: API 推送只认设计器会话 —— 请在 .env 里填设计器账号 USERNAME / PASSWORD（ADMIN_USERNAME / ADMIN_PASSWORD 是后台管理账号，不能用来导入 API）');
             process.exit(1);
         }
         let loggedIn = false;
@@ -173,9 +178,6 @@ async function main() {
                     data = null;
                 }
                 if (utils.isLoginOk(data) === true) {
-                    if (cfg.mode === 'server' && candidates.length > 1) {
-                        console.log('  · 后台账号登录没通过，已改用业务账号登录');
-                    }
                     loggedIn = true;
                     break;
                 }
@@ -187,10 +189,11 @@ async function main() {
         }
 
         if (!loggedIn) {
-            console.error(`✗ 登录失败: ${lastError}`);
+            console.error(`✗ 登录失败（设计器会话）: ${lastError}`);
+            console.error('  · API 推送只认设计器会话 —— 请在 .env 里确认设计器账号 USERNAME / PASSWORD（ADMIN_USERNAME / ADMIN_PASSWORD 是后台管理账号，不能用来导入 API；Windows 未配 USERNAME 时会拿系统登录名去试）');
             process.exit(1);
         }
-        console.log('✓ 登录成功');
+        console.log('✓ 登录成功（设计器会话）');
 
         // 步骤 2: 确定要推送的目标
         console.log('');
